@@ -211,8 +211,11 @@ public partial class MainWindow
     private void OpenTweakSettingsClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string uri })
-            OpenWindowsTool(new ProcessStartInfo(uri) { UseShellExecute = true }, PrivacyStatus);
+            OpenTweakSettings(uri);
     }
+
+    private void OpenTweakSettings(string uri) =>
+        OpenWindowsTool(new ProcessStartInfo(uri) { UseShellExecute = true }, PrivacyStatus);
 
     private void OpenStartupImpactClick(object sender, RoutedEventArgs e)
     {
@@ -225,7 +228,10 @@ public partial class MainWindow
         try
         {
             using var process = Process.Start(startInfo);
-            status.Visibility = Visibility.Collapsed;
+            if (ReferenceEquals(status, PrivacyStatus))
+                SetStatus(status, "");
+            else
+                status.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex) when (IsSystemError(ex))
         {

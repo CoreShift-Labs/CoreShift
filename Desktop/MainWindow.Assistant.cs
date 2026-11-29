@@ -14,10 +14,24 @@ public partial class MainWindow
             existing.Activate();
             return;
         }
-        var window = new AssistantWindow(AssistantSnapshot) { Owner = this };
+        var window = new AssistantWindow(AssistantSnapshot, ReadAssistantMemoryAsync) { Owner = this };
         assistantWindow = window;
         window.Closed += (_, _) => assistantWindow = null;
         window.Show();
+    }
+
+    private Task<MemoryKnowledge.Configuration> ReadAssistantMemoryAsync()
+    {
+        string? processor = componentInventory?.Cpu;
+        return RunInBackground(() =>
+        {
+            var boards = ReadMotherboards();
+            var board = boards.Count == 1 ? boards[0] : null;
+            string? cpu = processor ?? ReadWmiValues("SELECT Name FROM Win32_Processor", item => WmiText(item, "Name"));
+            var modules = ReadMemoryModules().Select(module => new MemoryKnowledge.Module(
+                module.Slot, module.PartNumber, module.Type, module.ConfiguredSpeed)).ToArray();
+            return new MemoryKnowledge.Configuration(board?.Manufacturer, board?.Model, cpu, modules);
+        });
     }
 
     private string AssistantSnapshot()

@@ -33,6 +33,12 @@ if (args is ["--performance"])
     return;
 }
 
+if (args is ["--memory-knowledge"])
+{
+    CheckMemoryKnowledge();
+    return;
+}
+
 CheckTempCleanup();
 CheckTempDeleteAccess();
 CheckExplorerCache();
@@ -49,6 +55,67 @@ CheckFocusProfilePhases();
 CheckFocusProcessGroup();
 CheckFocusMeasurements();
 CheckProcessMemoryTrim();
+CheckMemoryKnowledge();
+
+static void CheckMemoryKnowledge()
+{
+    Require(MemoryKnowledge.Cards.Select(card => card.Id).Distinct(StringComparer.Ordinal).Count() == MemoryKnowledge.Cards.Count,
+        "Memory guidance IDs must be unique");
+    Require(MemoryKnowledge.Cards.All(card => card.Topics.Length > 0 && !string.IsNullOrWhiteSpace(card.Ru) &&
+        !string.IsNullOrWhiteSpace(card.En) && card.Sources.Length > 0 && card.Sources.All(source =>
+            source.Url.IsAbsoluteUri && source.Url.Scheme == Uri.UriSchemeHttps && source.CheckedOn != default)),
+        "Every memory card must include guidance and dated HTTPS references");
+    Require(Enum.GetValues<MemoryKnowledge.Topic>().All(topic => MemoryKnowledge.Cards.Any(card =>
+        card.Match is null && card.Topics.Contains(topic))), "Missing general guidance for a memory topic");
+
+    Require(MemoryKnowledge.IdentifyTopic("Как разогнать мою оперативную память?") == MemoryKnowledge.Topic.Tuning,
+        "Russian tuning request did not select hardware help");
+    Require(MemoryKnowledge.IdentifyTopic("What is my current RAM speed?") == MemoryKnowledge.Topic.Speed,
+        "English speed request did not select hardware help");
+    Require(MemoryKnowledge.IdentifyTopic("Как настроить файл подкачки, если не хватает ОЗУ?") is null,
+        "Paging question was misclassified as hardware tuning");
+    Require(MemoryKnowledge.RequestsLocalConfiguration("Как мне разогнать ОЗУ?") &&
+        !MemoryKnowledge.RequestsLocalConfiguration("Что такое XMP?"), "General help should not read the user's configuration");
+
+    var configuration = new MemoryKnowledge.Configuration("ASRock", "H470M-HDV/M.2",
+        "Intel(R) Core(TM) i7-10700KF CPU @ 3.80GHz", [new("DIMM0", "EXAMPLE-DDR4", "DDR4", 2933)]);
+    var answer = MemoryKnowledge.Reply(MemoryKnowledge.Topic.Tuning, configuration);
+    Require(answer.Text.Contains("максимальной скорости") && answer.Text.Contains("EXAMPLE-DDR4") &&
+        answer.Sources.Any(source => source.Url.Host == "www.asrock.com"), "Verified configuration did not get its board card");
+
+    foreach (var other in new[]
+    {
+        configuration with { BoardModel = "H470M-HDV" },
+        configuration with { BoardModel = "H470M-HDV/M.2 R2.0" },
+        configuration with { Processor = "Intel Core i7-10700K" },
+        configuration with { Processor = "Intel Core i7-10700KFX" },
+        configuration with { Processor = null }
+    })
+    {
+        var unmatched = MemoryKnowledge.Reply(MemoryKnowledge.Topic.Tuning, other);
+        Require(!unmatched.Text.Contains("максимальной скорости") && unmatched.Sources.All(source => source.Url.Host != "www.asrock.com"),
+            "A related board or CPU was mistaken for the exact supported hardware");
+    }
+
+    var mixed = configuration with { Modules = [.. configuration.Modules, new("DIMM1", null, "DDR4", null)] };
+    var partial = MemoryKnowledge.Reply(MemoryKnowledge.Topic.Tuning, mixed);
+    Require(!partial.Text.Contains("максимальной скорости") && partial.Text.Contains("точную маркировку"),
+        "Missing readings must not be reported as reaching the documented speed");
+    Require(MemoryKnowledge.Reply(MemoryKnowledge.Topic.Expo, null).Sources.All(source => source.Url.Host == "www.amd.com"),
+        "Generic EXPO help should link to AMD documentation");
+
+    bool wasEnglish = UiText.IsEnglish;
+    try
+    {
+        UiText.IsEnglish = true;
+        var english = MemoryKnowledge.Reply(MemoryKnowledge.Topic.Speed, configuration);
+        Require(english.Text.Contains("Motherboard and processor") && english.Text.Contains("MT/s") &&
+            english.Text.Contains("highest speed listed"), "English memory reply is incomplete");
+    }
+    finally { UiText.IsEnglish = wasEnglish; }
+
+    Console.WriteLine("PASS offline memory knowledge, hardware matching, missing readings and localisation");
+}
 
 static void CheckTempCleanup()
 {

@@ -35,11 +35,25 @@ public partial class MainWindow : Window
 
     private ProfileApplicationRow[] profileApplications = [];
     private ICollectionView? profileApplicationView;
-    private sealed record TweakRow(WindowsTweak Tweak, string State, bool CanApply, bool CanRestore)
+    private sealed class TweakRow(WindowsTweak tweak, string state, bool canApply, bool canRestore) : INotifyPropertyChanged
     {
+        public WindowsTweak Tweak { get; } = tweak;
+        public string State { get; private set; } = state;
+        public bool CanApply { get; private set; } = canApply;
+        public bool CanRestore { get; private set; } = canRestore;
         public string Name => UiText.Get(Tweak.Name);
         public string Description => UiText.Get(Tweak.Description);
         public string Risk => UiText.Get(Tweak.Risk);
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public void Update(TweakRow current)
+        {
+            State = current.State;
+            CanApply = current.CanApply;
+            CanRestore = current.CanRestore;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+        }
+
         public string? SettingsUri => Tweak.Id switch
         {
             "advertising-id" => "ms-settings:privacy-general",
@@ -559,20 +573,34 @@ public partial class MainWindow : Window
                 TweaksEngine.PersonalizationCatalog.Select(ReadTweak).ToArray(),
                 TweaksEngine.ExplorerCatalog.Select(ReadTweak).ToArray(),
                 TweaksEngine.TaskbarCatalog.Select(ReadTweak).ToArray()));
-            TweakItems.ItemsSource = performance;
-            DiagnosticPrivacyItems.ItemsSource = diagnostics;
-            RecommendationPrivacyItems.ItemsSource = recommendations;
-            CloudPrivacyItems.ItemsSource = cloud;
-            AppPrivacyItems.ItemsSource = appPrivacy;
-            PersonalizationItems.ItemsSource = appearance;
-            ExplorerPersonalizationItems.ItemsSource = explorer;
-            TaskbarPersonalizationItems.ItemsSource = taskbar;
+            UpdateTweakRows(TweakItems, performance);
+            UpdateTweakRows(DiagnosticPrivacyItems, diagnostics);
+            UpdateTweakRows(RecommendationPrivacyItems, recommendations);
+            UpdateTweakRows(CloudPrivacyItems, cloud);
+            UpdateTweakRows(AppPrivacyItems, appPrivacy);
+            UpdateTweakRows(PersonalizationItems, appearance);
+            UpdateTweakRows(ExplorerPersonalizationItems, explorer);
+            UpdateTweakRows(TaskbarPersonalizationItems, taskbar);
         }
         finally
         {
             SetTweakControls(true);
             loadingTweaks = false;
+            SendWebState();
         }
+    }
+
+    private static void UpdateTweakRows(ItemsControl items, TweakRow[] rows)
+    {
+        if (items.ItemsSource is not TweakRow[] existing || existing.Length != rows.Length ||
+            !existing.Select(row => row.Tweak.Id).SequenceEqual(rows.Select(row => row.Tweak.Id), StringComparer.Ordinal))
+        {
+            items.ItemsSource = rows;
+            return;
+        }
+
+        for (int index = 0; index < rows.Length; index++)
+            existing[index].Update(rows[index]);
     }
 
     private void SetTweakControls(bool enabled)
@@ -597,18 +625,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ApplyTweakClick(object sender, RoutedEventArgs e) => await ChangeTweakAsync(sender, restore: false);
-    private async void RestoreTweakClick(object sender, RoutedEventArgs e) => await ChangeTweakAsync(sender, restore: true);
-
-    private async Task ChangeTweakAsync(object sender, bool restore)
+    private async void ApplyTweakClick(object sender, RoutedEventArgs e)
     {
-        if (loadingTweaks || sender is not Button { Tag: TweakRow row })
+        if (sender is Button { Tag: TweakRow row })
+            await ChangeTweakAsync(row, restore: false);
+    }
+
+    private async void RestoreTweakClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TweakRow row })
+            await ChangeTweakAsync(row, restore: true);
+    }
+
+    private async Task ChangeTweakAsync(TweakRow row, bool restore)
+    {
+        if (closing || loadingTweaks || (restore ? !row.CanRestore : !row.CanApply))
             return;
 
         if (!restore && !Confirm(row.Name, $"{row.Description}\n\n{row.Risk}", UiText.Get("Применить")))
             return;
 
-        var status = PrivacyPage.IsVisible ? PrivacyStatus : PersonalizationPage.IsVisible ? PersonalizationStatus : TweaksStatus;
+        var status = PrivacyNav.IsChecked == true ? PrivacyStatus : PersonalizationNav.IsChecked == true ? PersonalizationStatus : TweaksStatus;
         loadingTweaks = true;
         SetTweakControls(false);
         status.Visibility = Visibility.Visible;
@@ -620,7 +657,7 @@ public partial class MainWindow : Window
             {
                 (true, true) => UiText.Get("Исходное значение политики восстановлено."),
                 (true, false) => UiText.Get("Сохранённое значение отсутствует."),
-                (false, true) => UiText.Format($"Политика записана. {row.Description}"),
+                (false, true) => UiText.Get("Политика записана."),
                 _ => UiText.Get("Значение твика уже задано.")
             });
         }
@@ -630,9 +667,11 @@ public partial class MainWindow : Window
         }
         finally
         {
-            loadingTweaks = false;
             if (!closing)
-                await RefreshTweaksAsync();
+                row.Update(await RunInBackground(() => ReadTweak(row.Tweak)));
+            loadingTweaks = false;
+            SetTweakControls(true);
+            SendWebState();
         }
     }
 

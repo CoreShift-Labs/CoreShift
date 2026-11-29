@@ -20,6 +20,19 @@ public partial class MainWindow
 {
     private const string WebOrigin = "https://coreshift.invalid";
     private const string WebEntry = WebOrigin + "/index.html";
+    private static readonly TimeSpan WebIdleReleaseDelay = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan WebUpdateInterval = TimeSpan.FromMilliseconds(850);
+    private static readonly TimeSpan WebMemoryUpdateInterval = TimeSpan.FromSeconds(3);
+    private static readonly string[] WebPaletteKeys = ["Canvas", "Panel", "Raised", "Line", "Text", "Muted", "Accent",
+        "AccentText", "Selected", "Hover", "Warning", "Violet", "BoardSurface", "Standby"];
+    private static readonly string[] WebLabelKeys =
+    [
+        "Обзор системы", "Настройки", "Шифтер", "Поиск разделов и действий", "Поисковый запрос", "Совпадений нет",
+        "Свернуть", "Развернуть", "Закрыть", "Оперативная память", "Загрузка процессора", "Свободно на диске Windows",
+        "Процессор", "Видеокарта", "Память", "Накопитель", "Подробнее", "Обновить", "До и после",
+        "Схема компьютера", "Открыть 3D", "Вернуться к 2D", "Сбросить вид", "Последняя минута", "Нагрузка и ресурсы",
+        "Перетащите для поворота, прокрутите для масштаба.", "Выберите компонент, чтобы увидеть показания."
+    ];
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault
@@ -30,6 +43,7 @@ public partial class MainWindow
     private SettingsWindow? webSettings;
     private DispatcherTimer? webTimer;
     private DispatcherTimer? webReleaseTimer;
+    private WebChromeData? webChromeData;
     private string? lastWebState;
     private bool preparingWeb;
     private bool webReady;
@@ -44,6 +58,9 @@ public partial class MainWindow
 
     private sealed record WebRequest(string? Op, string? Id, JsonElement Value);
     private sealed record WebDisplay(string Id, string Title, string Group);
+    private sealed record WebSearchResult(string Title, string Description, string Category, string Keywords);
+    private sealed record WebChromeData(Dictionary<string, string> Palette, Dictionary<string, string> Labels,
+        WebDisplay[] Navigation, WebSearchResult[] Search);
     private sealed record WebConfirmation(int Id, string Title, string Message, string Action, string Cancel);
 
     internal void EnableWebInterface()
@@ -52,6 +69,8 @@ public partial class MainWindow
         Loaded += (_, _) => PrepareWebWhenVisible();
         IsVisibleChanged += (_, _) => SyncWebVisibility();
         StateChanged += (_, _) => SyncWebVisibility();
+        Activated += (_, _) => SyncWebMemoryTarget();
+        Deactivated += (_, _) => SyncWebMemoryTarget();
     }
 
     private bool WebForeground => IsLoaded && IsVisible && WindowState != WindowState.Minimized && !closing;
@@ -62,12 +81,12 @@ public partial class MainWindow
         {
             webTimer?.Stop();
             CompleteWebConfirmation(false);
-            SetWebMemoryTarget(CoreWebView2MemoryUsageTargetLevel.Low);
+            SyncWebMemoryTarget();
             if (webReady && !closing)
             {
                 if (webReleaseTimer is null)
                 {
-                    webReleaseTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(20) };
+                    webReleaseTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = WebIdleReleaseDelay };
                     webReleaseTimer.Tick += (_, _) =>
                     {
                         webReleaseTimer.Stop();
@@ -83,17 +102,22 @@ public partial class MainWindow
         PrepareWebWhenVisible();
         if (webReady)
         {
-            SetWebMemoryTarget(CoreWebView2MemoryUsageTargetLevel.Normal);
+            SyncWebMemoryTarget();
             webTimer?.Start();
             SendWebState();
         }
     }
 
-    private void SetWebMemoryTarget(CoreWebView2MemoryUsageTargetLevel level)
+    private void SyncWebMemoryTarget()
     {
         if (!webReady || webView?.CoreWebView2 is not { } core)
             return;
-        try { core.MemoryUsageTargetLevel = level; }
+        try
+        {
+            var level = WebForeground && IsActive ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low;
+            if (core.MemoryUsageTargetLevel != level)
+                core.MemoryUsageTargetLevel = level;
+        }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or NotImplementedException)
         {
             Debug.WriteLine(ex.Message);
@@ -139,16 +163,8 @@ public partial class MainWindow
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += ServeWebAsset;
             core.WebMessageReceived += ReceiveWebMessage;
-            core.ProcessFailed += (_, e) =>
-            {
-                if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
-                    _ = Dispatcher.BeginInvoke(() => { if (ReferenceEquals(webView, view)) FallBackToNative(); });
-            };
-            core.NavigationCompleted += (_, e) =>
-            {
-                if (!e.IsSuccess)
-                    _ = Dispatcher.BeginInvoke(() => { if (ReferenceEquals(webView, view)) FallBackToNative(); });
-            };
+            core.ProcessFailed += WebProcessFailed;
+            core.NavigationCompleted += WebNavigationCompleted;
             webProjection = new WebControlProjection(this);
             core.Navigate(WebEntry);
             await Task.Delay(TimeSpan.FromSeconds(6));
@@ -162,6 +178,18 @@ public partial class MainWindow
             FallBackToNative();
         }
         finally { preparingWeb = false; }
+    }
+
+    private void WebProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
+            _ = Dispatcher.BeginInvoke(() => { if (webView is { } view && ReferenceEquals(view.CoreWebView2, sender)) FallBackToNative(); });
+    }
+
+    private void WebNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (!e.IsSuccess)
+            _ = Dispatcher.BeginInvoke(() => { if (webView is { } view && ReferenceEquals(view.CoreWebView2, sender)) FallBackToNative(); });
     }
 
     private void ServeWebAsset(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
@@ -221,7 +249,7 @@ public partial class MainWindow
             KeyboardNavigation.SetTabNavigation(WindowSurface, KeyboardNavigationMode.None);
             WindowChrome.GetWindowChrome(this)?.SetCurrentValue(WindowChrome.CaptionHeightProperty, 0d);
             ReleaseBoardView();
-            webTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(850) };
+            webTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = WebUpdateInterval };
             webTimer.Tick += (_, _) => SendWebState();
             SyncWebVisibility();
             webView.Focus();
@@ -303,44 +331,29 @@ public partial class MainWindow
         if (webProjection is not { } projection || webView?.CoreWebView2 is not { } core || !webReady || !WebForeground)
             return;
         int page = Math.Max(0, Array.FindIndex(SectionButtons, button => button.IsChecked == true));
+        var interval = page == (int)WorkspacePage.Memory ? WebMemoryUpdateInterval : WebUpdateInterval;
+        if (webTimer is { } timer && timer.Interval != interval)
+            timer.Interval = interval;
         FrameworkElement[] panels = [OverviewPage, PcInfoPage, MemoryPage, CleanPage, TweaksPage, PrivacyPage,
             ProfilePage, SnapshotsPage, PackagesPage, PersonalizationPage];
         projection.Begin();
-        webSearchActions = SearchActions();
+        var chrome = webChromeData ??= ReadWebChrome();
         var body = page switch
         {
             0 => projection.Project("overview", OverviewDetails),
             1 => ProjectPcInfo(projection),
             _ => projection.Project($"page{page}", panels[page])
         };
-        var palette = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (string key in new[] { "Canvas", "Panel", "Raised", "Line", "Text", "Muted", "Accent",
-            "AccentText", "Selected", "Hover", "Warning", "Violet", "BoardSurface", "Standby" })
-        {
-            if (TryFindResource(key) is SolidColorBrush brush)
-                palette[key.ToLowerInvariant()] = $"#{brush.Color.R:x2}{brush.Color.G:x2}{brush.Color.B:x2}";
-        }
-        var labels = new[]
-        {
-            "Обзор системы", "Настройки", "Шифтер", "Поиск разделов и действий", "Поисковый запрос", "Совпадений нет",
-            "Свернуть", "Развернуть", "Закрыть", "Оперативная память", "Загрузка процессора", "Свободно на диске Windows",
-            "Процессор", "Видеокарта", "Память", "Накопитель", "Подробнее", "Обновить", "До и после",
-            "Схема компьютера", "Открыть 3D", "Вернуться к 2D", "Сбросить вид", "Последняя минута", "Нагрузка и ресурсы",
-            "Перетащите для поворота, прокрутите для масштаба.", "Выберите компонент, чтобы увидеть показания."
-        }.ToDictionary(key => key, UiText.Get, StringComparer.Ordinal);
         string wire = JsonSerializer.Serialize(new
         {
-            page, body, palette, labels, scrollTarget = webScrollTarget,
+            page, body, chrome.Palette, chrome.Labels, scrollTarget = webScrollTarget,
             confirmation = webConfirmation,
             english = UiText.IsEnglish, light = lightTheme, density = (int)preferences.Density,
             background = (int)preferences.Background,
             glass = !SystemParameters.HighContrast,
             animation = UiMotion.CanAnimate(WindowSurface), hover = preferences.HoverEffects && UiMotion.CanAnimate(WindowSurface),
             artwork = preferences.ShowHardwareArtwork, initial3D = preferences.OpenBoardIn3D,
-            navigation = SectionButtons.Select((button, index) => new WebDisplay(index.ToString(CultureInfo.InvariantCulture),
-                button.Content?.ToString() ?? "", index switch { 0 or 1 or 2 => UiText.Get("Система"),
-                    6 or 7 => UiText.Get("Сеансы"), _ => UiText.Get("Обслуживание") })).ToArray(),
-            search = webSearchActions.Select(action => new { action.Title, action.Description, action.Category, action.Keywords }),
+            chrome.Navigation, chrome.Search,
             banner = projection.Project("update", UpdateBanner),
             settings = webSettings is not { } settings ? null : new
             {
@@ -369,6 +382,61 @@ public partial class MainWindow
             catch (InvalidOperationException ex) { Debug.WriteLine(ex); }
         }
         webScrollTarget = null;
+    }
+
+    private WebChromeData ReadWebChrome()
+    {
+        var palette = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string key in WebPaletteKeys)
+        {
+            if (TryFindResource(key) is SolidColorBrush brush)
+                palette[key.ToLowerInvariant()] = $"#{brush.Color.R:x2}{brush.Color.G:x2}{brush.Color.B:x2}";
+        }
+
+        var navigation = SectionButtons.Select((button, index) => new WebDisplay(index.ToString(CultureInfo.InvariantCulture),
+            button.Content?.ToString() ?? "", index switch { 0 or 1 or 2 => UiText.Get("Система"),
+                6 or 7 => UiText.Get("Сеансы"), _ => UiText.Get("Обслуживание") })).ToArray();
+        webSearchActions = SearchActions();
+        var search = webSearchActions.Select(action => new WebSearchResult(action.Title, action.Description, action.Category, action.Keywords)).ToArray();
+        return new WebChromeData(palette, WebLabelKeys.ToDictionary(key => key, UiText.Get, StringComparer.Ordinal), navigation, search);
+    }
+
+    internal WebNode? ProjectLiveItems(WebControlProjection projection, string id, ItemsControl list, bool enabled)
+    {
+        if (ReferenceEquals(list, MemoryProcesses))
+            return ProjectMemoryProcesses(projection, id, enabled);
+        if (list.ItemsSource is not TweakRow[] policies)
+            return null;
+
+        var rows = policies.Select(policy =>
+        {
+            string key = $"{id}.{policy.Tweak.Id}";
+            WebNode Command(string suffix, string title, bool available, Action action, string? style = null)
+            {
+                string command = $"{key}.{suffix}";
+                if (enabled && available)
+                    projection.Register(command, action);
+                return new WebNode(command, "button", Text: UiText.Get(title), Style: style, Disabled: !enabled || !available);
+            }
+
+            var actions = new List<WebNode>(3)
+            {
+                Command("apply", "Применить", policy.CanApply, () => _ = ChangeTweakAsync(policy, restore: false), "primary"),
+                Command("restore", "Восстановить", policy.CanRestore, () => _ = ChangeTweakAsync(policy, restore: true))
+            };
+            if (policy.SettingsUri is { } uri)
+                actions.Add(Command("settings", "Параметры пользователя", true, () => OpenTweakSettings(uri)));
+
+            return new WebNode(key, "item", Children: [new WebNode($"{key}.card", "card", Children:
+            [
+                new($"{key}.title", "text", Text: policy.Name, Style: "heading"),
+                new($"{key}.state", "text", Text: policy.State, Style: "policy-state"),
+                new($"{key}.description", "text", Text: policy.Description, Style: "muted"),
+                new($"{key}.risk", "text", Text: policy.Risk, Style: "muted"),
+                new($"{key}.actions", "row", Children: actions.ToArray())
+            ])]);
+        }).ToArray();
+        return new WebNode(id, "items", Children: rows);
     }
 
     private static bool TryWebIndex(JsonElement value, int count, out int index)
@@ -438,9 +506,18 @@ public partial class MainWindow
         webTimer = null;
         webProjection = null;
         webSettings = null;
+        webChromeData = null;
+        webSearchActions = [];
         webReady = false;
         lastWebState = null;
         var view = webView;
+        if (view?.CoreWebView2 is { } core)
+        {
+            core.WebResourceRequested -= ServeWebAsset;
+            core.WebMessageReceived -= ReceiveWebMessage;
+            core.NavigationCompleted -= WebNavigationCompleted;
+            core.ProcessFailed -= WebProcessFailed;
+        }
         webView = null;
         WebHost.Child = null;
         view?.Dispose();

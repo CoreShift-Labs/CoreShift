@@ -59,13 +59,15 @@ public partial class MainWindow
             Threads is { } threads ? UiText.Format($"Потоки: {threads}") : null);
     }
 
-    private sealed record MemoryModule(string Slot, string? Model, string? Type, ulong? Capacity,
+    private sealed record MotherboardInfo(string? Manufacturer, string? Model, string? Revision);
+
+    private sealed record MemoryModule(string Slot, string? Manufacturer, string? PartNumber, string? Type, ulong? Capacity,
         uint? ConfiguredSpeed, uint? RatedSpeed, uint? ConfiguredMillivolts, uint Ranks)
     {
         public string Description => JoinDetails(Type, Capacity is { } bytes ? FormatBytes(bytes) : null,
             ConfiguredSpeed is { } configured ? UiText.Format($"{configured:N0} МТ/с (настроено)") : null,
             RatedSpeed is { } rated ? UiText.Format($"{rated:N0} МТ/с (по SMBIOS)") : null,
-            Ranks > 0 ? $"{Ranks}R" : null, Model)
+            Ranks > 0 ? $"{Ranks}R" : null, JoinDetails(Manufacturer, PartNumber))
             ?? Unavailable;
     }
 
@@ -176,9 +178,9 @@ public partial class MainWindow
     {
         string windows = ReadWmiValues("SELECT Caption FROM Win32_OperatingSystem", item => WmiText(item, "Caption"))
             ?? "Windows";
-        string? board = ReadWmiValues("SELECT Manufacturer, Product, Version FROM Win32_BaseBoard", item =>
-            JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "Product"),
-                WmiText(item, "Version") is { } version and not "x.x" ? UiText.Format($"рев. {version}") : null));
+        var boardNames = ReadMotherboards().Select(board => JoinDetails(board.Manufacturer, board.Model,
+            board.Revision is { } version and not "x.x" ? UiText.Format($"рев. {version}") : null)).OfType<string>().ToArray();
+        string? board = boardNames.Length > 0 ? string.Join(Environment.NewLine, boardNames) : null;
         var bios = ReadWmi("SELECT Manufacturer, SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS", item => (
             Version: JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "SMBIOSBIOSVersion")),
             Date: FormatFirmwareDate(WmiText(item, "ReleaseDate")))).FirstOrDefault();
@@ -191,9 +193,7 @@ public partial class MainWindow
         var graphics = ReadGraphicsInfo();
         var storage = ReadStorageInfo();
 
-        var modules = ReadWmi(
-            "SELECT DeviceLocator, BankLabel, Manufacturer, PartNumber, SMBIOSMemoryType, Capacity, ConfiguredClockSpeed, Speed, " +
-            "ConfiguredVoltage, Attributes FROM Win32_PhysicalMemory", ReadMemoryModule);
+        var modules = ReadMemoryModules();
         ulong? installed = modules.Count > 0 && modules.All(module => module.Capacity.HasValue)
             ? modules.Aggregate(0UL, (total, module) => total + module.Capacity.GetValueOrDefault()) : null;
         int[] arrays = ReadWmi("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray WHERE Use = 3",
@@ -386,9 +386,16 @@ public partial class MainWindow
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFirmwareType(out uint firmwareType);
 
+    private static List<MotherboardInfo> ReadMotherboards() => ReadWmi("SELECT Manufacturer, Product, Version FROM Win32_BaseBoard",
+        item => new MotherboardInfo(WmiText(item, "Manufacturer"), WmiText(item, "Product"), WmiText(item, "Version")));
+
+    private static List<MemoryModule> ReadMemoryModules() => ReadWmi(
+        "SELECT DeviceLocator, BankLabel, Manufacturer, PartNumber, SMBIOSMemoryType, Capacity, ConfiguredClockSpeed, Speed, " +
+        "ConfiguredVoltage, Attributes FROM Win32_PhysicalMemory", ReadMemoryModule);
+
     private static MemoryModule ReadMemoryModule(ManagementBaseObject item) => new(
         JoinDetails(WmiText(item, "DeviceLocator"), WmiText(item, "BankLabel")) ?? UiText.Get("Модуль памяти"),
-        JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "PartNumber")),
+        WmiText(item, "Manufacturer"), WmiText(item, "PartNumber"),
         (item["SMBIOSMemoryType"] as uint?) switch
         {
             20 => "DDR", 21 => "DDR2", 22 => "DDR2 FB-DIMM", 24 => "DDR3", 26 => "DDR4",

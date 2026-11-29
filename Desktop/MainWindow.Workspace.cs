@@ -106,6 +106,7 @@ public partial class MainWindow
     private void UpdateAppearance()
     {
         StopDashboardEffects();
+        webChromeData = null;
         lightTheme = AppAppearance.Apply(preferences);
         ApplyWindowMaterial();
         settingsWindow?.UpdateMaterial(lightTheme);

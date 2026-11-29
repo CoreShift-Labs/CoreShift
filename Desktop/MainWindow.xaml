@@ -992,11 +992,13 @@
                                     <Button Content="{DynamicResource 'UI:Диагностика и отзывы в Windows'}" Click="OpenWindowsLinkClick"
                                             Tag="ms-settings:privacy-feedback" Margin="0,0,0,6" />
                                 </WrapPanel>
-                                <TextBlock x:Name="DiagnosticActionStatus" Style="{StaticResource SecondaryText}" Visibility="Collapsed"
+                                <TextBlock x:Name="DiagnosticActionStatus" Style="{StaticResource SecondaryText}" Height="36"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                            Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite" />
                             </StackPanel>
                         </Border>
-                        <TextBlock x:Name="PrivacyStatus" Style="{StaticResource SecondaryText}" Visibility="Collapsed"
+                        <TextBlock x:Name="PrivacyStatus" Style="{StaticResource SecondaryText}" Height="36"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                    Margin="0,0,0,10" AutomationProperties.LiveSetting="Polite" />
                         <TabControl x:Name="PrivacyPolicyTabs" Style="{StaticResource WorkspaceTabs}" SelectionChanged="MaintenanceTabChanged"
                                     AutomationProperties.Name="{DynamicResource 'UI:Параметры телеметрии'}">
@@ -1014,7 +1016,9 @@
                             </TabItem>
                             <TabItem Header="{DynamicResource 'UI:Защита Windows'}">
                                 <StackPanel>
-                                    <TextBlock x:Name="WindowsProtectionStatus" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Polite" />
+                                    <TextBlock x:Name="WindowsProtectionStatus" Style="{StaticResource SecondaryText}" Height="36"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                               AutomationProperties.LiveSetting="Polite" />
                                     <ItemsControl x:Name="WindowsProtectionItems" ItemTemplate="{StaticResource WindowsSettingCard}" />
                                 </StackPanel>
                             </TabItem>

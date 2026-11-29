@@ -264,6 +264,8 @@ progress::-webkit-progress-value { background: var(--meter-color,var(--accent));
 .node-text[data-visual=metric] { font: 660 clamp(1.23rem,2.4vw,1.85rem)/1.2 var(--mono); letter-spacing: -.075em; }
 .node-text[data-visual=muted], .node-label { color: var(--muted); }
 .node-text[data-visual=strong] { font-weight: 660; }
+.node-text[data-visual=policy-state] { color: var(--violet); }
+.node-text[role=status] { overflow-y: auto; scrollbar-width: thin; }
 .node-input, .node-select { min-width: 8em; }
 .node-stack > :is(.node-input,.node-select) { align-self: start; min-width: 0; }
 .node-output { white-space: pre-wrap; overflow: auto; margin: 0; padding: 12px; font: .86rem var(--mono); background: var(--well); border: 1px solid var(--line); border-radius: 8px; }

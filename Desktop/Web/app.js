@@ -227,10 +227,13 @@ function history(canvas, input, color, sampleCount) {
   if (chartCache.get(canvas) === signature) return;
   chartCache.set(canvas, signature);
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = width * pixelRatio;
-  canvas.height = height * pixelRatio;
+  const pixelWidth = Math.round(width * pixelRatio);
+  const pixelHeight = Math.round(height * pixelRatio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
   const ctx = canvas.getContext("2d");
-  ctx.scale(pixelRatio, pixelRatio);
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
   if (!points.length) return;
   ctx.strokeStyle = color || "#9bd5c8";
   ctx.lineWidth = 1.7;
@@ -417,10 +420,16 @@ function patchNode(element, node) {
     }
     case "text":
     case "label":
-    case "output":
+    case "output": {
+      const fixedStatus = node.kind === "text" && node.height > 0;
+      if (fixedStatus) {
+        element.style.blockSize = `${node.height}px`;
+        element.setAttribute("role", "status");
+      }
       text(element, node.text);
-      element.hidden = !node.text;
+      element.hidden = !node.text && !fixedStatus;
       return;
+    }
     case "expander": {
       const button = element.firstElementChild;
       text(button, node.text);
@@ -432,17 +441,20 @@ function patchNode(element, node) {
     case "tabs": {
       const headers = element.firstElementChild;
       const active = node.index ?? 0;
-      const signature = JSON.stringify([node.options, active, node.disabled]);
-      if (headers.dataset.state !== signature) {
-        headers.dataset.state = signature;
+      const signature = JSON.stringify(node.options || []);
+      if (headers.dataset.options !== signature) {
+        headers.dataset.options = signature;
         headers.replaceChildren();
         (node.options || []).forEach((title, index) => {
           const button = child(headers, "button", null, title);
           button.setAttribute("role", "tab");
-          button.setAttribute("aria-selected", index === active);
-          button.disabled = Boolean(node.disabled);
           button.onclick = () => send("control", index, node.id);
         });
+      }
+      for (let index = 0; index < headers.children.length; index++) {
+        const button = headers.children[index];
+        button.setAttribute("aria-selected", index === active);
+        button.disabled = Boolean(node.disabled);
       }
       reconcile(element.lastElementChild, node.children);
       return;
@@ -481,9 +493,10 @@ function paintPath(canvas, node) {
   const signature = JSON.stringify([node.width, node.height, node.children]);
   if (chartCache.get(canvas) === signature) return;
   chartCache.set(canvas, signature);
-  canvas.width = node.width;
-  canvas.height = node.height;
+  if (canvas.width !== Math.round(node.width)) canvas.width = Math.round(node.width);
+  if (canvas.height !== Math.round(node.height)) canvas.height = Math.round(node.height);
   const context = canvas.getContext("2d");
+  context.clearRect(0, 0, canvas.width, canvas.height);
   for (const line of node.children || []) {
     if (!line.text) continue;
     context.strokeStyle = line.style?.length === 9 ? "#" + line.style.slice(3) + line.style.slice(1, 3) :
@@ -552,6 +565,14 @@ function receive({ data }) {
   }
   else {
     board?.pause();
+    if (changedPage) {
+      for (const canvas of [byId("cpu-chart"), byId("ram-chart")]) {
+        chartCache.delete(canvas);
+        canvas.width = 1;
+        canvas.height = 1;
+      }
+      byId("overview-options").replaceChildren();
+    }
     reconcile(byId("native-data"), state.body);
   }
   if (changedPage) {

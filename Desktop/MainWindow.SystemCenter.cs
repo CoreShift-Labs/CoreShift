@@ -188,7 +188,11 @@ public partial class MainWindow
         {
             SetStatus(DiagnosticCurrent, ex.Message, error: true);
         }
-        finally { workingWithDiagnostics = false; }
+        finally
+        {
+            workingWithDiagnostics = false;
+            SendWebState();
+        }
     }
 
     private void SetDiagnosticControls(bool enabled, bool canRestore)

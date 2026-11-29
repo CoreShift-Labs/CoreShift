@@ -111,7 +111,9 @@ internal sealed class WebControlProjection(Window owner)
         string style = IsStyle(block, "PageTitle") ? "title" : IsStyle(block, "SectionTitle") ? "heading" :
             IsStyle(block, "MetricValue") ? "metric" : IsStyle(block, "SecondaryText") ? "muted" :
             block.FontWeight >= FontWeights.SemiBold ? "strong" : "body";
-        return new(id, "text", Text: block.Text, Style: style);
+        double statusHeight = AutomationProperties.GetLiveSetting(block) != AutomationLiveSetting.Off &&
+            double.IsFinite(block.Height) ? block.Height : 0;
+        return new(id, "text", Text: block.Text, Style: style, Height: statusHeight);
     }
 
     private WebNode Expand(string id, Expander expander, bool enabled)
@@ -209,6 +211,9 @@ internal sealed class WebControlProjection(Window owner)
 
     private WebNode Items(string id, ItemsControl list, bool enabled)
     {
+        if (owner is MainWindow main && main.ProjectLiveItems(this, id, list, enabled) is { } direct)
+            return direct with { Label = GetLabel(list), Height = LimitHeight(list) };
+
         var cache = views.GetValue(list, _ => new ConditionalWeakTable<object, ItemView>());
         var rows = new List<WebNode>(list.Items.Count);
         bool selectable = list is ListBox { SelectionMode: SelectionMode.Single } &&
