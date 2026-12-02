@@ -93,7 +93,7 @@ public partial class MainWindow
         SetStatus(PagefileTweakStatus, UiText.Get("Обновляем параметры файла подкачки…"));
         try
         {
-            bool changed = await RunInBackground(() => PagefileIncrease.Change(initial, maximum, restore, expectedPath));
+            bool changed = await ChangePagefileWithPrivilegesAsync(initial, maximum, restore, expectedPath);
             SetStatus(PagefileTweakStatus, (restore, changed) switch
             {
                 (false, true) => UiText.Get("Новый размер сохранён. Перезагрузите Windows."),

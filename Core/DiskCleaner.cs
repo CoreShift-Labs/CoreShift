@@ -27,24 +27,25 @@ internal static class DiskCleaner
     internal static TempScanReport ScanTempFolders() =>
         ScanCategory(CleanupCategory.Temp);
 
-    internal static TempScanReport ScanCategory(CleanupCategory category)
+    internal static TempScanReport ScanCategory(CleanupCategory category, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         DateTime nowUtc = DateTime.UtcNow;
         if (category is CleanupCategory.WerArchive or CleanupCategory.WerQueue)
             return ScanWindowsReports(category,
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), nowUtc);
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), nowUtc, cancellationToken);
         if (category == CleanupCategory.FontCache)
-            return ScanWindowsFontCache(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+            return ScanWindowsFontCache(Environment.GetFolderPath(Environment.SpecialFolder.Windows), cancellationToken);
 
         DateTime cutoffUtc = nowUtc.AddDays(-1);
         if (category == CleanupCategory.Temp)
-            return Scan(GetTargetTempPaths(), cutoffUtc);
+            return Scan(GetTargetTempPaths(), cutoffUtc, cancellationToken);
 
         return ScanLocalCache(category,
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), cutoffUtc);
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), cutoffUtc, cancellationToken);
     }
 
-    internal static TempScanReport ScanLocalCache(CleanupCategory category, string localAppData, DateTime cutoffUtc)
+    internal static TempScanReport ScanLocalCache(CleanupCategory category, string localAppData, DateTime cutoffUtc, CancellationToken cancellationToken = default)
     {
         if (!Path.IsPathFullyQualified(localAppData))
             return UnavailableRoot;
@@ -54,21 +55,21 @@ internal static class DiskCleaner
             case CleanupCategory.ExplorerThumbnails:
             case CleanupCategory.ExplorerIcons:
                 string pattern = category == CleanupCategory.ExplorerThumbnails ? "thumbcache_*.db" : "iconcache_*.db";
-                return ScanTargets([new(Path.Combine(localAppData, "Microsoft", "Windows", "Explorer"), pattern)], cutoffUtc);
+                return ScanTargets([new(Path.Combine(localAppData, "Microsoft", "Windows", "Explorer"), pattern)], cutoffUtc, cancellationToken);
             case CleanupCategory.DirectXShaders:
-                return Scan([Path.Combine(localAppData, "D3DSCache")], cutoffUtc);
+                return Scan([Path.Combine(localAppData, "D3DSCache")], cutoffUtc, cancellationToken);
             case CleanupCategory.NvidiaShaders:
                 return Scan(
                 [
                     Path.Combine(localAppData, "NVIDIA", "DXCache"),
                     Path.Combine(localAppData, "NVIDIA", "GLCache")
-                ], cutoffUtc);
+                ], cutoffUtc, cancellationToken);
             default:
                 throw new ArgumentOutOfRangeException(nameof(category));
         }
     }
 
-    internal static TempScanReport ScanWindowsReports(CleanupCategory category, string programData, DateTime nowUtc)
+    internal static TempScanReport ScanWindowsReports(CleanupCategory category, string programData, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         if (!Path.IsPathFullyQualified(programData))
             return UnavailableRoot;
@@ -79,10 +80,10 @@ internal static class DiskCleaner
             CleanupCategory.WerQueue => "ReportQueue",
             _ => throw new ArgumentOutOfRangeException(nameof(category))
         };
-        return Scan([Path.Combine(programData, "Microsoft", "Windows", "WER", folder)], nowUtc.AddDays(-30));
+        return Scan([Path.Combine(programData, "Microsoft", "Windows", "WER", folder)], nowUtc.AddDays(-30), cancellationToken);
     }
 
-    internal static TempScanReport ScanWindowsFontCache(string windows)
+    internal static TempScanReport ScanWindowsFontCache(string windows, CancellationToken cancellationToken = default)
     {
         if (!Path.IsPathFullyQualified(windows))
             return UnavailableRoot;
@@ -91,7 +92,7 @@ internal static class DiskCleaner
         [
             new(Path.Combine(windows, "ServiceProfiles", "LocalService", "AppData", "Local", "FontCache"), "FontCache*.dat"),
             new(Path.Combine(windows, "System32", "FNTCACHE.DAT"), IsFile: true)
-        ], DateTime.MaxValue);
+        ], DateTime.MaxValue, cancellationToken);
     }
 
     private static IEnumerable<string> GetTargetTempPaths()
@@ -102,10 +103,10 @@ internal static class DiskCleaner
             yield return Path.Combine(windows, "Temp");
     }
 
-    internal static TempScanReport Scan(IEnumerable<string> folders, DateTime cutoffUtc)
-        => ScanTargets(folders.Select(path => new ScanTarget(path)), cutoffUtc);
+    internal static TempScanReport Scan(IEnumerable<string> folders, DateTime cutoffUtc, CancellationToken cancellationToken = default)
+        => ScanTargets(folders.Select(path => new ScanTarget(path)), cutoffUtc, cancellationToken);
 
-    private static TempScanReport ScanTargets(IEnumerable<ScanTarget> locations, DateTime cutoffUtc)
+    private static TempScanReport ScanTargets(IEnumerable<ScanTarget> locations, DateTime cutoffUtc, CancellationToken cancellationToken)
     {
         var targets = locations.Select(target => target with { Path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.Path)) })
             .DistinctBy(target => target.Path, StringComparer.OrdinalIgnoreCase);
@@ -118,6 +119,7 @@ internal static class DiskCleaner
 
         foreach (var target in targets)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             roots.Add(target.Path);
             if (Path.GetDirectoryName(target.Path) is null)
                 unavailableFolders++;
@@ -127,6 +129,7 @@ internal static class DiskCleaner
 
         while (pending.TryPop(out var target))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!visited.Add(target.Path))
                 continue;
 
@@ -147,6 +150,7 @@ internal static class DiskCleaner
 
                 foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (target.Pattern is { } pattern &&
                         (entry is not FileInfo || !FileSystemName.MatchesSimpleExpression(pattern, entry.Name, ignoreCase: true)))
                         continue;
@@ -220,6 +224,7 @@ internal static class DiskCleaner
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return new TempScanReport(roots, candidates, total, busy, unavailableFiles, unavailableFolders, links, recent);
     }
 

@@ -111,7 +111,7 @@ public partial class MainWindow
                 var capacity = volume?.Size ?? partition.Size;
                 rows.Add(new(label, JoinDetails(volume?.Name, volume?.FileSystem,
                     capacity is { } total ? FormatBytes(total) : null,
-                    volume?.Free is { } free ? UiText.Format($"Свободно {FormatBytes(free)}") : null) ?? Unavailable));
+                    volume?.Free is { } free ? UiText.Format($"Свободно {FormatBytes(free)}") : null) ?? Unavailable, Private: true));
             }
 
             string? reliability = ReadStorageReliability(disk.Path, "MSFT_DiskToStorageReliabilityCounter")
@@ -128,7 +128,7 @@ public partial class MainWindow
         {
             rows.Add(new(volume.Letter!, JoinDetails(volume.Name, volume.FileSystem,
                 volume.Size is { } total ? FormatBytes(total) : null,
-                volume.Free is { } free ? UiText.Format($"Свободно {FormatBytes(free)}") : null) ?? Unavailable));
+                volume.Free is { } free ? UiText.Format($"Свободно {FormatBytes(free)}") : null) ?? Unavailable, Private: true));
         }
 
         if (disks.Count > 0 && !anyTelemetry)

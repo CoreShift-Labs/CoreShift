@@ -23,10 +23,29 @@ public partial class MainWindow : Window
         CpuTimes? Cpu, SystemDrive? Drive, bool HasErrors);
 
     private sealed record PagefileRow(string Name, string Usage);
-    private sealed record CleanRow(string Path, string Size);
+    private sealed class CleanRow(TempFile candidate, bool isWerQueue, Action selectionChanged) : INotifyPropertyChanged
+    {
+        private bool included = true;
+        public TempFile Candidate => candidate;
+        public bool IsWerQueue => isWerQueue;
+        public string Path => candidate.Path;
+        public string Size { get; } = DiskCleaner.FormatBytes(candidate.Bytes);
+        public bool Included
+        {
+            get => included;
+            set
+            {
+                if (included == value) return;
+                included = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Included)));
+                selectionChanged();
+            }
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
     private sealed record CleanCategoryRow(string Heading, string Roots, string Skipped);
-    private sealed record CleanPreview(List<TempFile> Candidates, List<CleanRow> Files, CleanCategoryRow[] Categories,
-        long TotalBytes, bool IncludesWerQueue);
+    private sealed record CleanPreview(List<CleanRow> Files, CleanCategoryRow[] Categories);
     private sealed record ProfileApplicationRow(string ProcessName, ContextProfileManager.SelectedProcess Process, string Label)
     {
         public string DisplayName => $"{ProcessName}.exe";
@@ -81,6 +100,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<string> profileEvents = [];
     private CleanPreview? lastScan;
     private int cleanSelectionVersion;
+    private CancellationTokenSource? cleanScanStop;
     private CancellationTokenSource? profileStop;
     private Task<ContextProfileManager.WatchResult>? profileTask;
     private bool loadingPcInfo;
@@ -157,6 +177,7 @@ public partial class MainWindow : Window
         SectionButtons[(int)startupPage].IsChecked = true;
         UpdateOverviewPolling();
         UpdateMemoryPolling();
+        OfferInterruptedPowerPlanRecovery();
         if (AppUpdater.IsInstalledCopy() && preferences.CheckUpdatesAutomatically)
         {
             updateTimer.Start();
@@ -401,6 +422,7 @@ public partial class MainWindow : Window
     private void CleanCategoryChanged(object sender, RoutedEventArgs e)
     {
         cleanSelectionVersion++;
+        cleanScanStop?.Cancel();
         ClearScan();
         bool hasSelection = HasCleanSelection;
         ScanButton.IsEnabled = CleanCategoryChoices.IsEnabled && hasSelection;
@@ -413,7 +435,33 @@ public partial class MainWindow : Window
     {
         CleanCategoryChoices.IsEnabled = !busy;
         ScanButton.IsEnabled = !busy && HasCleanSelection;
-        DeleteButton.IsEnabled = !busy && lastScan is { Candidates.Count: > 0 };
+        DeleteButton.IsEnabled = !busy && lastScan is { } scan && scan.Files.Any(row => row.Included);
+        CancelScanButton.IsEnabled = cleanScanStop is { IsCancellationRequested: false };
+        CancelScanButton.Visibility = VisibleWhen(cleanScanStop is not null);
+    }
+
+    private void CancelScanClick(object sender, RoutedEventArgs e)
+    {
+        cleanScanStop?.Cancel();
+        CancelScanButton.IsEnabled = false;
+    }
+
+    private void UpdateCleanSelectionStatus()
+    {
+        if (lastScan is not { } scan || closing)
+            return;
+        int count = 0;
+        long bytes = 0;
+        foreach (var row in scan.Files)
+        {
+            if (!row.Included) continue;
+            count++;
+            bytes += row.Candidate.Bytes;
+        }
+        DeleteButton.IsEnabled = count > 0 && cleanScanStop is null;
+        SetStatus(CleanStatus, count > 0
+            ? UiText.Format($"К удалению: {count:N0} · {DiskCleaner.FormatBytes(bytes)}")
+            : UiText.Get(scan.Files.Count == 0 ? "Сканирование завершено. Файлов к удалению нет." : "Файлы не выбраны."));
     }
 
     private async void ScanClick(object sender, RoutedEventArgs e)
@@ -441,21 +489,27 @@ public partial class MainWindow : Window
         int selectionVersion = cleanSelectionVersion;
 
         ClearScan();
+        using var stop = new CancellationTokenSource();
+        cleanScanStop = stop;
         SetCleanBusy(true);
         SetStatus(CleanStatus, UiText.Get("Сканируем выбранные категории…"));
         try
         {
-            var scan = await RunInBackground(() => ScanCleanCategories(selected));
-            if (selectionVersion != cleanSelectionVersion)
+            var scan = await RunInBackground(() => ScanCleanCategories(selected, stop.Token, UpdateCleanSelectionStatus));
+            stop.Token.ThrowIfCancellationRequested();
+            if (closing || selectionVersion != cleanSelectionVersion)
                 return;
 
             lastScan = scan;
-            SetStatus(CleanStatus, scan.Candidates.Count > 0
-                ? UiText.Format($"К удалению: {scan.Candidates.Count:N0} · {DiskCleaner.FormatBytes(scan.TotalBytes)}")
-                : UiText.Get("Сканирование завершено. Файлов к удалению нет."));
             CleanDetails.ItemsSource = scan.Categories;
             CleanItems.ItemsSource = scan.Files;
-            CleanItems.Visibility = VisibleWhen(scan.Candidates.Count > 0);
+            CleanItems.Visibility = VisibleWhen(scan.Files.Count > 0);
+            UpdateCleanSelectionStatus();
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            if (!closing && selectionVersion == cleanSelectionVersion)
+                SetStatus(CleanStatus, UiText.Get("Сканирование отменено."));
         }
         catch (Exception ex) when (IsSystemError(ex))
         {
@@ -464,52 +518,52 @@ public partial class MainWindow : Window
         }
         finally
         {
+            cleanScanStop = null;
             SetCleanBusy(false);
         }
     }
 
-    private static CleanPreview ScanCleanCategories(List<(CleanupCategory Category, string Name)> selected)
+    private static CleanPreview ScanCleanCategories(List<(CleanupCategory Category, string Name)> selected,
+        CancellationToken cancellationToken, Action selectionChanged)
     {
         var categories = new CleanCategoryRow[selected.Count];
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var candidates = new List<TempFile>();
         var files = new List<CleanRow>();
-        long totalBytes = 0;
-        bool includesWerQueue = false;
         for (int i = 0; i < selected.Count; i++)
         {
             var (category, name) = selected[i];
-            var report = DiskCleaner.ScanCategory(category);
+            var report = DiskCleaner.ScanCategory(category, cancellationToken);
             int categoryCount = 0;
             long categoryBytes = 0;
             foreach (var file in report.Candidates)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!paths.Add(file.Path))
                     continue;
-                candidates.Add(file);
-                files.Add(new CleanRow(file.Path, DiskCleaner.FormatBytes(file.Bytes)));
+                files.Add(new CleanRow(file, category == CleanupCategory.WerQueue, selectionChanged));
                 categoryCount++;
                 categoryBytes += file.Bytes;
             }
-            totalBytes += categoryBytes;
-            includesWerQueue |= category == CleanupCategory.WerQueue && report.Candidates.Count > 0;
             categories[i] = new CleanCategoryRow(
-                UiText.Format($"{name} — к удалению: {categoryCount:N0} · {DiskCleaner.FormatBytes(categoryBytes)}"),
+                UiText.Format($"{name} — найдено: {categoryCount:N0} · {DiskCleaner.FormatBytes(categoryBytes)}"),
                 UiText.Format($"Пути: {(report.Roots.Count > 0 ? string.Join(", ", report.Roots) : "нет доступных путей")}"),
                 UiText.Format($"Пропущено: свежих {report.RecentFiles}, занятых {report.BusyFiles}, недоступных файлов {report.UnavailableFiles}, ") +
                 UiText.Format($"недоступных папок {report.UnavailableFolders}, ссылок {report.SkippedLinks}."));
         }
 
-        return new CleanPreview(candidates, files, categories, totalBytes, includesWerQueue);
+        return new CleanPreview(files, categories);
     }
 
     private async void DeleteClick(object sender, RoutedEventArgs e)
     {
-        if (closing || !DeleteButton.IsEnabled || lastScan is not { Candidates.Count: > 0 } scan ||
-            !Confirm(UiText.Get("Удалить файлы из предпросмотра?"),
-                UiText.Format($"Файлы из проверенного списка будут удалены без перемещения в корзину. Количество: {scan.Candidates.Count:N0}.") +
-                (scan.IncludesWerQueue ? UiText.Get("\n\nВ списке есть файлы из очереди Windows. Неотправленные данные будут потеряны.") : ""),
-                UiText.Get("Удалить файлы")) || closing || !ReferenceEquals(lastScan, scan))
+        if (closing || !DeleteButton.IsEnabled || lastScan is not { } scan)
+            return;
+        var selected = scan.Files.Where(row => row.Included).ToArray();
+        if (selected.Length == 0 || !Confirm(UiText.Get("Удалить файлы из предпросмотра?"),
+                UiText.Format($"Файлы из проверенного списка будут удалены без перемещения в корзину. Количество: {selected.Length:N0}.") +
+                (selected.Any(row => row.IsWerQueue) ? UiText.Get("\n\nВ списке есть файлы из очереди Windows. Неотправленные данные будут потеряны.") : ""),
+                UiText.Get("Удалить файлы")) || closing || !ReferenceEquals(lastScan, scan) ||
+            !selected.SequenceEqual(scan.Files.Where(row => row.Included)))
             return;
 
         ClearScan();
@@ -517,7 +571,7 @@ public partial class MainWindow : Window
         SetStatus(CleanStatus, UiText.Get("Удаляем файлы из предпросмотра…"));
         try
         {
-            var result = await RunInBackground(() => DiskCleaner.Clean(scan.Candidates));
+            var result = await RunInBackground(() => DiskCleaner.Clean(selected.Select(row => row.Candidate)));
             SetStatus(CleanStatus, UiText.Format($"Удалено: {result.DeletedFiles:N0} · {DiskCleaner.FormatBytes(result.DeletedBytes)}. ") +
                 UiText.Format($"Занято: {result.BusyFiles}. Windows отказала в доступе: {result.DeniedFiles}. ") +
                 UiText.Format($"Изменились или недоступны: {result.SkippedFiles}."));
@@ -652,7 +706,7 @@ public partial class MainWindow : Window
         SetStatus(status, UiText.Get("Обновляем политику Windows…"));
         try
         {
-            bool changed = await RunInBackground(() => TweaksEngine.Change(row.Tweak, restore));
+            bool changed = await ChangeTweakWithPrivilegesAsync(row.Tweak, restore);
             SetStatus(status, (restore, changed) switch
             {
                 (true, true) => UiText.Get("Исходное значение политики восстановлено."),
@@ -899,6 +953,7 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
         Activate();
+        OfferInterruptedPowerPlanRecovery();
     }
 
     internal async Task ExitAsync()
@@ -914,9 +969,11 @@ public partial class MainWindow : Window
         memoryTimer.Stop();
         focusComparisonTimer.Stop();
         WindowSurface.IsEnabled = false;
+        cleanScanStop?.Cancel();
         profileStop?.Cancel();
         var activeProfile = profileTask;
         try { await Task.WhenAll(pendingOperations.ToArray()); }
+        catch (OperationCanceledException) { }
         catch (Exception ex) when (IsSystemError(ex))
         {
             // The operation reports its own failure on the current page.
@@ -959,6 +1016,7 @@ public partial class MainWindow : Window
     internal void PrepareForSessionEnd()
     {
         allowClose = true;
+        cleanScanStop?.Cancel();
         profileStop?.Cancel();
         try { profileTask?.Wait(TimeSpan.FromSeconds(2)); }
         catch (AggregateException ex) { Debug.WriteLine(ex); }
@@ -996,6 +1054,8 @@ public partial class MainWindow : Window
     {
         UpdateOverviewPolling();
         UpdateMemoryPolling();
+        if (initialized && WindowState != WindowState.Minimized)
+            _ = Dispatcher.BeginInvoke(OfferInterruptedPowerPlanRecovery);
         bool maximized = WindowState == WindowState.Maximized;
         MaximizeGlyph.Data = Geometry.Parse(maximized ? "M 0,3 H 7 V 10 H 0 Z M 3,3 V 0 H 10 V 7 H 7" : "M 0,0 H 9 V 9 H 0 Z");
         UpdateMaximizeLabel();

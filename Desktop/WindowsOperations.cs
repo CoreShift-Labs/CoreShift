@@ -8,6 +8,7 @@ namespace CoreShift.Desktop;
 internal static class WindowsOperations
 {
     internal sealed record Result(int ExitCode, string Output, string Error);
+    internal enum PackageRemoval { Removed, AlreadyAbsent, NotRemovable }
     internal sealed record Package(string Name, string DisplayName, string FullName, string Family, string Version);
 
     private static readonly HashSet<string> OptionalApps = new(StringComparer.OrdinalIgnoreCase)
@@ -49,7 +50,7 @@ internal static class WindowsOperations
         return JsonSerializer.Deserialize<Package[]>(result.Output.Trim()) ?? [];
     }
 
-    internal static async Task RemovePackageAsync(Package package)
+    internal static async Task<PackageRemoval> RemovePackageAsync(Package package)
     {
         if (!CanRemove(package) || !package.FullName.StartsWith(package.Name + "_", StringComparison.OrdinalIgnoreCase) ||
             !package.FullName.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_'))
@@ -57,11 +58,22 @@ internal static class WindowsOperations
 
         var result = await PowerShellAsync($$"""
             $package = Get-AppxPackage -Name '{{package.Name}}' | Where-Object { $_.PackageFullName -eq '{{package.FullName}}' }
-            if ($package -and -not $package.NonRemovable -and -not $package.IsFramework) {
-                Remove-AppxPackage -Package $package.PackageFullName
+            if (-not $package) { 'AlreadyAbsent'; return }
+            if ($package.NonRemovable -or $package.IsFramework -or $package.IsResourcePackage) { 'NotRemovable'; return }
+            Remove-AppxPackage -Package $package.PackageFullName | Out-Null
+            if (Get-AppxPackage -Name '{{package.Name}}' | Where-Object { $_.PackageFullName -eq '{{package.FullName}}' }) {
+                throw 'The package is still installed for the current user.'
             }
+            'Removed'
             """);
         EnsureSuccess(result);
+        return result.Output.Trim() switch
+        {
+            "Removed" => PackageRemoval.Removed,
+            "AlreadyAbsent" => PackageRemoval.AlreadyAbsent,
+            "NotRemovable" => PackageRemoval.NotRemovable,
+            _ => throw new InvalidOperationException("Windows did not return a recognized removal result.")
+        };
     }
 
     internal static Task<Result> CreateRestorePointAsync() => PowerShellAsync("""

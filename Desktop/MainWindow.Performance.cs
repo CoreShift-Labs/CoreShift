@@ -97,7 +97,7 @@ public partial class MainWindow
         SetStatus(DownloadLimitStatus, UiText.Get("Обновляем политику загрузок…"));
         try
         {
-            bool changed = await RunInBackground(() => TweaksEngine.Change(tweak, restore));
+            bool changed = await ChangeTweakWithPrivilegesAsync(tweak, restore);
             SetStatus(DownloadLimitStatus, (restore, changed) switch
             {
                 (false, true) => UiText.Format($"Записан лимит {tweak.AppliedValue}%."),
@@ -180,7 +180,7 @@ public partial class MainWindow
         SetStatus(IndexExclusionStatus, UiText.Get("Обновляем правила индексации…"));
         try
         {
-            bool changed = await RunInBackground(() => SearchIndexExclusions.Change(folder, restore));
+            bool changed = await ChangeIndexWithPrivilegesAsync(folder, restore);
             SetStatus(IndexExclusionStatus, (restore, changed) switch
             {
                 (false, true) => UiText.Format($"Папка исключена из индексации: {folder}"),

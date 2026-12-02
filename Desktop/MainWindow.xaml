@@ -186,10 +186,12 @@
             <Grid x:Name="PageContent" Margin="28,22,28,24" MaxWidth="1490">
                 <StackPanel x:Name="OverviewPage">
                     <DockPanel Margin="0,0,0,14">
-                        <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0">
+                        <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0" MaxWidth="480">
                             <Button x:Name="RefreshComponentsButton" Content="{DynamicResource 'UI:Обновить'}"
                                     AutomationProperties.Name="{DynamicResource 'UI:Обновить компоненты'}" Click="RefreshComponentsClick" Margin="0,0,8,0" />
-                            <Button Content="{DynamicResource 'UI:До и после'}" Click="OpenSnapshotsClick" />
+                            <Button Content="{DynamicResource 'UI:До и после'}" Click="OpenSnapshotsClick" Margin="0,0,8,0" />
+                            <Button Content="{DynamicResource 'UI:Что тормозит ПК?'}" Click="OpenQuickDiagnosisClick" Margin="0,0,8,0" />
+                            <Button Content="{DynamicResource 'UI:Мои изменения'}" Click="OpenMyChangesClick" />
                         </WrapPanel>
                         <StackPanel>
                             <TextBlock Text="{DynamicResource 'UI:Обзор системы'}" Style="{StaticResource PageTitle}" />
@@ -399,11 +401,12 @@
 
                     <StackPanel x:Name="PcInfoPage" Visibility="Collapsed">
                         <DockPanel x:Name="PcInfoHeader" Margin="0,0,0,17">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0" MaxWidth="510">
                                 <Button x:Name="PcInfoRefreshButton" Content="{DynamicResource 'UI:Обновить'}" Click="RefreshPcInfoClick" Margin="0,0,8,0" />
                                 <Button Content="{DynamicResource 'UI:Развернуть или свернуть всё'}" Click="ExpandPcInfoClick" Margin="0,0,8,0" />
-                                <Button x:Name="PcInfoCopyButton" Content="{DynamicResource 'UI:Скопировать отчёт'}" Click="CopyPcInfoClick" IsEnabled="False" />
-                            </StackPanel>
+                                <Button x:Name="PcInfoCopyButton" Content="{DynamicResource 'UI:Скопировать отчёт'}" Click="CopyPcInfoClick" IsEnabled="False" Margin="0,0,8,0" />
+                                <Button x:Name="PcInfoPublicCopyButton" Content="{DynamicResource 'UI:Скопировать для публикации'}" Click="CopyPublicPcInfoClick" IsEnabled="False" />
+                            </WrapPanel>
                             <TextBlock Style="{StaticResource PageTitle}" Text="{DynamicResource 'UI:О компьютере'}" TextWrapping="Wrap" VerticalAlignment="Center" />
                         </DockPanel>
                         <TextBlock x:Name="PcInfoStatus" Style="{StaticResource SecondaryText}" FontSize="14" Margin="0,0,0,12" Visibility="Collapsed"
@@ -642,7 +645,7 @@
                         </Border>
                         <Border x:Name="MemoryTrimGroup" Style="{StaticResource Card}" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Style="{StaticResource SectionTitle}" Text="{DynamicResource 'UI:Сброс ОЗУ для выбранных процессов'}" />
+                                <TextBlock Style="{StaticResource SectionTitle}" Text="{DynamicResource 'UI:Сброс рабочего набора для выбранных процессов'}" />
                                 <TextBlock Style="{StaticResource SecondaryText}" Text="{DynamicResource 'UI:Выбирайте процессы в таблице выше и добавляйте их в очередь. Windows может снова загрузить эти страницы.'}" />
                                 <TextBlock x:Name="MemoryTrimQueueText" Text="—" TextWrapping="Wrap" Margin="0,5,0,7" />
                                 <WrapPanel>
@@ -744,6 +747,7 @@
                                 </UniformGrid>
                                 <WrapPanel>
                                     <Button x:Name="ScanButton" Content="{DynamicResource 'UI:Сканировать'}" Style="{StaticResource PrimaryButton}" Click="ScanClick" Margin="0,0,8,6" />
+                                    <Button x:Name="CancelScanButton" Content="{DynamicResource 'UI:Отменить сканирование'}" Visibility="Collapsed" IsEnabled="False" Click="CancelScanClick" Margin="0,0,8,6" />
                                     <Button x:Name="DeleteButton" Content="{DynamicResource 'UI:Удалить найденное'}" IsEnabled="False" Click="DeleteClick" />
                                 </WrapPanel>
                                 </StackPanel>
@@ -775,7 +779,9 @@
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding Path}" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis" Margin="0,0,16,0" />
+                                                <CheckBox ToolTip="{Binding Path}" AutomationProperties.Name="{Binding Path}" IsChecked="{Binding Included, Mode=TwoWay}" Margin="0,0,16,0">
+                                                    <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                                                </CheckBox>
                                                 <TextBlock Grid.Column="1" Text="{Binding Size}" Style="{StaticResource SecondaryText}" />
                                             </Grid>
                                         </DataTemplate>

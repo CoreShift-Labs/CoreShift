@@ -200,6 +200,8 @@ byId("settings").oncancel = () => send("settingsClose");
 byId("confirmation-cancel").onclick = () => answerConfirmation(false);
 byId("confirmation-accept").onclick = () => answerConfirmation(true);
 byId("confirmation").oncancel = event => { event.preventDefault(); answerConfirmation(false); };
+byId("quick-diagnosis").onclick = () => send("quickDiagnosis");
+byId("my-changes").onclick = () => send("myChanges");
 byId("snapshots").onclick = () => send("navigate", 7);
 byId("focus").onclick = () => send("navigate", 6);
 for (const name of ["minimize", "maximize", "close"]) byId(name).onclick = () => send(name);

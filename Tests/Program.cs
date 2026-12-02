@@ -11,6 +11,12 @@ if (args is ["--idle"])
     return;
 }
 
+if (args is ["--cleanup-selection"])
+{
+    CheckTempCleanup();
+    return;
+}
+
 if (args is ["--cache-preview"])
 {
     CheckExplorerCache();
@@ -56,6 +62,8 @@ CheckFocusProcessGroup();
 CheckFocusMeasurements();
 CheckProcessMemoryTrim();
 CheckMemoryKnowledge();
+FrameTimingCsvChecks.Run();
+GamePowerRecoveryChecks.Run();
 
 static void CheckMemoryKnowledge()
 {
@@ -123,12 +131,24 @@ static void CheckTempCleanup()
     try
     {
         string root = scratch.CreateSubdirectory("temp").FullName;
+        using (var stop = new CancellationTokenSource())
+        {
+            stop.Cancel();
+            try
+            {
+                DiskCleaner.Scan([root], DateTime.UtcNow.AddDays(-1), stop.Token);
+                throw new InvalidOperationException("A cancelled scan returned a preview.");
+            }
+            catch (OperationCanceledException ex) when (ex.CancellationToken == stop.Token) { }
+        }
+
         string stale = Path.Combine(root, "old.tmp");
+        string excluded = Path.Combine(root, "excluded.tmp");
         string busy = Path.Combine(root, "busy.tmp");
         string changed = Path.Combine(root, "changed.tmp");
         string recent = Path.Combine(root, "new.tmp");
         string newlyBusy = Path.Combine(root, "newly-busy.tmp");
-        foreach (string path in new[] { stale, busy, changed, recent, newlyBusy })
+        foreach (string path in new[] { stale, busy, changed, recent, newlyBusy, excluded })
         {
             File.WriteAllText(path, "test");
             if (path != recent)
@@ -137,18 +157,19 @@ static void CheckTempCleanup()
 
         using var busyHandle = File.Open(busy, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         var scan = DiskCleaner.Scan([root, root, Path.Combine(root, "missing")], DateTime.UtcNow.AddDays(-1));
-        Require(scan.Candidates.Count == 3 && scan.BusyFiles == 1 && scan.RecentFiles == 1 && scan.UnavailableFolders == 1,
+        Require(scan.Candidates.Count == 4 && scan.BusyFiles == 1 && scan.RecentFiles == 1 && scan.UnavailableFolders == 1,
             "Temp preview should distinguish old, busy and recent files and missing roots.");
         Require(File.Exists(stale), "Temp preview removed a file.");
 
         File.AppendAllText(changed, " changed");
         using var newlyBusyHandle = File.Open(newlyBusy, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        var clean = DiskCleaner.Clean(scan.Candidates);
+        var clean = DiskCleaner.Clean(scan.Candidates.Where(candidate => candidate.Path != excluded));
         Require(clean.DeletedFiles == 1 && clean.DeletedBytes == 4 && clean.BusyFiles == 1 && clean.SkippedFiles == 1,
             $"Unexpected cleanup result: {clean}.");
         Require(!File.Exists(stale) && File.Exists(changed) && File.Exists(recent) && File.Exists(busy) && File.Exists(newlyBusy),
             "Cleanup should leave changed, recent and busy files alone.");
-        Console.WriteLine("PASS Temp preview and cleanup");
+        Require(File.Exists(excluded), "Cleanup deleted a file not selected for removal.");
+        Console.WriteLine("PASS Temp preview, cancellation and selected cleanup");
         CheckTempLink(root, scratch.CreateSubdirectory("other").FullName);
     }
     finally

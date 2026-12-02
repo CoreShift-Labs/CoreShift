@@ -16,7 +16,7 @@ public partial class MainWindow
 {
     private static string Unavailable => UiText.Get("Недоступно");
 
-    private sealed record PcInfoRow(string Label, string Value, bool IsGroup = false);
+    private sealed record PcInfoRow(string Label, string Value, bool IsGroup = false, bool Private = false);
     private sealed record PcInfoSection(string Title, IReadOnlyList<PcInfoRow> Rows) : INotifyPropertyChanged
     {
         private bool expanded;
@@ -35,7 +35,7 @@ public partial class MainWindow
     private sealed record PcInfoCard(string Label, string Value, string? Detail);
     private sealed record PcInfoReport(PcInfoCard[] Summary, PcInfoSection[] Sections)
     {
-        public string ToClipboardText()
+        public string ToClipboardText(bool forSharing = false)
         {
             var report = new StringBuilder(UiText.Get("CoreShift · Конфигурация компьютера"));
             foreach (var section in Sections)
@@ -43,6 +43,8 @@ public partial class MainWindow
                 report.AppendLine().AppendLine().Append(section.Title);
                 foreach (var row in section.Rows)
                 {
+                    if (forSharing && row.Private)
+                        continue;
                     report.AppendLine().Append(row.Label).Append(row.Label.EndsWith(':') ? " " : ": ");
                     report.Append(row.Value.Replace(Environment.NewLine, Environment.NewLine + "  ", StringComparison.Ordinal));
                 }
@@ -105,7 +107,7 @@ public partial class MainWindow
 
         loadingPcInfo = true;
         PcInfoRefreshButton.IsEnabled = false;
-        PcInfoCopyButton.IsEnabled = false;
+        PcInfoCopyButton.IsEnabled = PcInfoPublicCopyButton.IsEnabled = false;
         PcInfoStatus.Visibility = Visibility.Visible;
         SetStatus(PcInfoStatus, UiText.Get("Получаем сведения о компьютере…"));
         try
@@ -141,7 +143,7 @@ public partial class MainWindow
             if (!closing)
             {
                 PcInfoRefreshButton.IsEnabled = true;
-                PcInfoCopyButton.IsEnabled = pcInfoReport is not null;
+                PcInfoCopyButton.IsEnabled = PcInfoPublicCopyButton.IsEnabled = pcInfoReport is not null;
             }
         }
     }
@@ -156,7 +158,11 @@ public partial class MainWindow
             section.Expanded = expanded;
     }
 
-    private void CopyPcInfoClick(object sender, RoutedEventArgs e)
+    private void CopyPcInfoClick(object sender, RoutedEventArgs e) => CopyPcInfo(forSharing: false);
+
+    private void CopyPublicPcInfoClick(object sender, RoutedEventArgs e) => CopyPcInfo(forSharing: true);
+
+    private void CopyPcInfo(bool forSharing)
     {
         if (pcInfoReport is not { } report || loadingPcInfo)
             return;
@@ -164,7 +170,7 @@ public partial class MainWindow
         PcInfoStatus.Visibility = Visibility.Visible;
         try
         {
-            Clipboard.SetText(report.ToClipboardText());
+            Clipboard.SetText(report.ToClipboardText(forSharing));
             SetStatus(PcInfoStatus, UiText.Get("Отчёт скопирован."));
         }
         catch (ExternalException ex)
@@ -296,7 +302,7 @@ public partial class MainWindow
             new(UiText.Get("Мониторы"), AvailableRows(ReadMonitorInfo())),
             new(UiText.Get("Система"),
             [
-                new(UiText.Get("Имя компьютера"), Environment.MachineName),
+                new(UiText.Get("Имя компьютера"), Environment.MachineName, Private: true),
                 new(UiText.Get("Операционная система"), UiText.Format($"{windows} · сборка {Environment.OSVersion.Version.Build} · {RuntimeInformation.OSArchitecture}")),
                 new(UiText.Get("Материнская плата"), board ?? Unavailable),
                 new(UiText.Get("Версия прошивки"), bios.Version ?? Unavailable),

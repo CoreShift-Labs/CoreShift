@@ -108,6 +108,7 @@ public partial class MainWindow
         try
         {
             var removed = 0;
+            var absent = 0;
             var failures = new List<string>();
             foreach (var package in selected)
             {
@@ -116,8 +117,15 @@ public partial class MainWindow
                 SetStatus(PackagesStatus, UiText.Format($"Удаляем {package.DisplayName}…"));
                 try
                 {
-                    await TrackOperation(RemoveOnePackageAsync(package));
-                    removed++;
+                    var result = await TrackOperation(WindowsOperations.RemovePackageAsync(package));
+                    switch (result)
+                    {
+                        case WindowsOperations.PackageRemoval.Removed: removed++; break;
+                        case WindowsOperations.PackageRemoval.AlreadyAbsent: absent++; break;
+                        case WindowsOperations.PackageRemoval.NotRemovable:
+                            failures.Add(package.DisplayName + " · " + UiText.Get("Windows больше не разрешает удалить это приложение."));
+                            break;
+                    }
                 }
                 catch (Exception ex) when (IsSystemError(ex))
                 {
@@ -132,19 +140,13 @@ public partial class MainWindow
                 packagesLoaded = false;
                 failures.Add(ex.Message);
             }
-            SetStatus(PackagesStatus, UiText.Format($"Удалено: {removed} из {selected.Length}.") +
+            SetStatus(PackagesStatus, UiText.Format($"Удалено: {removed} из {selected.Length}.") + " " + UiText.Format($"Уже отсутствовало: {absent}.") +
                 (failures.Count == 0 ? "" : Environment.NewLine + string.Join(Environment.NewLine, failures)), error: failures.Count > 0);
         }
         finally
         {
             workingWithPackages = false;
             UpdatePackageControls();
-        }
-
-        static async Task<bool> RemoveOnePackageAsync(WindowsOperations.Package package)
-        {
-            await WindowsOperations.RemovePackageAsync(package);
-            return true;
         }
     }
 
@@ -219,7 +221,7 @@ public partial class MainWindow
         DiagnosticActionStatus.Visibility = Visibility.Visible;
         try
         {
-            bool changed = await RunInBackground(() => TweaksEngine.Change(policy, restore));
+            bool changed = await ChangeTweakWithPrivilegesAsync(policy, restore);
             SetStatus(DiagnosticActionStatus, changed ? (restore ? "Исходное значение политики восстановлено." : "Политика диагностики сохранена.")
                 : "Изменений нет.");
         }
@@ -269,22 +271,7 @@ public partial class MainWindow
         SetStatus(status, UiText.Format($"Выполняется «{label}»…"));
         try
         {
-            var result = await TrackOperation(tool switch
-            {
-                "sfc-check" => WindowsOperations.RunAsync("sfc.exe", ["/verifyonly"], Encoding.Unicode),
-                "sfc" => WindowsOperations.RunAsync("sfc.exe", ["/scannow"], Encoding.Unicode),
-                "dism" => WindowsOperations.RunAsync("dism.exe", ["/Online", "/Cleanup-Image", "/RestoreHealth"]),
-                "dism-scan" => WindowsOperations.RunAsync("dism.exe", ["/Online", "/Cleanup-Image", "/ScanHealth"]),
-                "analyze" => WindowsOperations.RunAsync("dism.exe", ["/Online", "/Cleanup-Image", "/AnalyzeComponentStore"]),
-                "cleanup" => WindowsOperations.RunAsync("dism.exe", ["/Online", "/Cleanup-Image", "/StartComponentCleanup"]),
-                "directplay" => WindowsOperations.RunAsync("dism.exe", ["/Online", "/Enable-Feature", "/FeatureName:DirectPlay", "/All", "/NoRestart"]),
-                "netfx3" => WindowsOperations.RunAsync("dism.exe", ["/Online", "/Enable-Feature", "/FeatureName:NetFx3", "/All", "/NoRestart"]),
-                "restore-point" => WindowsOperations.CreateRestorePointAsync(),
-                "power-states" => WindowsOperations.RunAsync("powercfg.exe", ["/availableSleepStates"]),
-                "hibernate-on" => WindowsOperations.RunAsync("powercfg.exe", ["/hibernate", "on"]),
-                "hibernate-off" => WindowsOperations.RunAsync("powercfg.exe", ["/hibernate", "off"]),
-                _ => throw new ArgumentException(nameof(tool))
-            });
+            var result = await TrackOperation(RunMaintenanceWithPrivilegesAsync(tool));
             if (closing)
                 return;
             string output = string.Join(Environment.NewLine, new[] { result.Output.Trim(), result.Error.Trim() }.Where(value => value.Length > 0));

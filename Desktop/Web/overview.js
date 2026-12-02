@@ -46,7 +46,8 @@ export function createOverview(send) {
       "overview-title": "Обзор системы", "cpu-label": "Загрузка процессора", "cpu-detail": "Последняя минута", "ram-history-label": "Последняя минута",
       "ram-label": "Оперативная память", "disk-label": "Свободно на диске Windows",
       "part-details": "Подробнее", "board-title": "Схема компьютера", "board-reset": "Сбросить вид",
-      "readout-title": "Нагрузка и ресурсы", "refresh-label": "Обновить", "snapshots-label": "До и после"
+      "readout-title": "Нагрузка и ресурсы", "refresh-label": "Обновить", "snapshots-label": "До и после",
+      "quick-diagnosis-label": "Что тормозит ПК?", "my-changes-label": "Мои изменения"
     };
     for (const [id, key] of Object.entries(staticLabels)) text(byId(id), term(key));
     for (const [id, value] of Object.entries({

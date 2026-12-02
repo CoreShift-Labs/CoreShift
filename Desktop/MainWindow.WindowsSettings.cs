@@ -124,13 +124,9 @@ public partial class MainWindow
         try
         {
             var tweak = row.Choice.Tweak with { AppliedValue = enable ? row.Choice.OnValue : 1 - row.Choice.OnValue };
-            await TrackOperation(RunInBackground(() =>
-            {
-                bool changed = TweaksEngine.Change(tweak, restore);
-                if (changed && tweak.Hive == RegistryHive.CurrentUser)
-                    _ = SendMessageTimeout(new IntPtr(0xffff), 0x001a, 0, "ImmersiveColorSet", 2, 150, out _);
-                return changed;
-            }));
+            bool changed = await ChangeTweakWithPrivilegesAsync(tweak, restore);
+            if (changed && tweak.Hive == RegistryHive.CurrentUser)
+                _ = SendMessageTimeout(new IntPtr(0xffff), 0x001a, 0, "ImmersiveColorSet", 2, 150, out _);
             if (!closing && tweak.Hive == RegistryHive.CurrentUser) UpdateAppearance();
             SetStatus(status, UiText.Get("Параметр Windows сохранён."));
         }

@@ -30,7 +30,7 @@ public partial class MainWindow
         "Обзор системы", "Настройки", "Шифтер", "Поиск разделов и действий", "Поисковый запрос", "Совпадений нет",
         "Свернуть", "Развернуть", "Закрыть", "Оперативная память", "Загрузка процессора", "Свободно на диске Windows",
         "Процессор", "Видеокарта", "Память", "Накопитель", "Подробнее", "Обновить", "До и после",
-        "Схема компьютера", "Открыть 3D", "Вернуться к 2D", "Сбросить вид", "Последняя минута", "Нагрузка и ресурсы",
+        "Что тормозит ПК?", "Мои изменения", "Схема компьютера", "Открыть 3D", "Вернуться к 2D", "Сбросить вид", "Последняя минута", "Нагрузка и ресурсы",
         "Перетащите для поворота, прокрутите для масштаба.", "Выберите компонент, чтобы увидеть показания."
     ];
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web)
@@ -297,6 +297,12 @@ public partial class MainWindow
                     break;
                 case "refresh" when OverviewNav.IsChecked == true && RefreshComponentsButton.IsEnabled:
                     RefreshComponentsClick(RefreshComponentsButton, new RoutedEventArgs());
+                    break;
+                case "quickDiagnosis" when OverviewNav.IsChecked == true:
+                    OpenQuickDiagnosisClick(this, new RoutedEventArgs());
+                    break;
+                case "myChanges" when OverviewNav.IsChecked == true:
+                    OpenMyChangesClick(this, new RoutedEventArgs());
                     break;
                 case "part" when OverviewNav.IsChecked == true && TryWebIndex(request.Value, 4, out int part):
                     SelectBoardPart((BoardPart)part);
