@@ -86,13 +86,13 @@ public partial class MainWindow
 
     private bool MemoryDiagnosticsVisible => MemoryPage.IsVisible && WindowState != WindowState.Minimized;
 
-    private WebNode ProjectMemoryProcesses(WebControlProjection projection, string id, bool enabled)
+    private WebNode ProjectMemoryProcesses(string id, bool enabled, Action<string, Action> register)
     {
         var rows = MemoryProcesses.Items.OfType<ProcessMemoryRow>().Select(row =>
         {
             string key = $"{id}.{row.Pid}.{row.Data.Key.StartedUtc.Ticks}";
             if (enabled)
-                projection.Register(key, () =>
+                register(key, () =>
                 {
                     if (MemoryProcesses.IsEnabled && MemoryProcesses.Items.Contains(row))
                         MemoryProcesses.SelectedItem = row;

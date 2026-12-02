@@ -18,8 +18,10 @@ internal sealed record WebNode(
     string[]? Options = null, WebNode[]? Children = null, string? Name = null);
 
 // The web shell uses the same commands, view state and validation as the native shell.
-internal sealed class WebControlProjection(Window owner)
+internal sealed class WebControlProjection(Window owner, WebControlProjection.ProjectItems projectItems)
 {
+    internal delegate WebNode? ProjectItems(string id, ItemsControl list, bool enabled, Action<string, Action> register);
+
     private sealed record ItemView(long Id, FrameworkElement? Content);
     private readonly ConditionalWeakTable<ItemsControl, ConditionalWeakTable<object, ItemView>> views = new();
     private readonly Dictionary<string, Action<JsonElement>> commands = new(StringComparer.Ordinal);
@@ -211,7 +213,7 @@ internal sealed class WebControlProjection(Window owner)
 
     private WebNode Items(string id, ItemsControl list, bool enabled)
     {
-        if (owner is MainWindow main && main.ProjectLiveItems(this, id, list, enabled) is { } direct)
+        if (projectItems(id, list, enabled, Register) is { } direct)
             return direct with { Label = GetLabel(list), Height = LimitHeight(list) };
 
         var cache = views.GetValue(list, _ => new ConditionalWeakTable<object, ItemView>());

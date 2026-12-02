@@ -165,7 +165,7 @@ public partial class MainWindow
             core.WebMessageReceived += ReceiveWebMessage;
             core.ProcessFailed += WebProcessFailed;
             core.NavigationCompleted += WebNavigationCompleted;
-            webProjection = new WebControlProjection(this);
+            webProjection = new WebControlProjection(this, ProjectLiveItems);
             core.Navigate(WebEntry);
             await Task.Delay(TimeSpan.FromSeconds(6));
             if (!webReady && !closing && ReferenceEquals(webView, view))
@@ -203,6 +203,9 @@ public partial class MainWindow
             WebOrigin + "/style.css" => ("style.css", "text/css; charset=utf-8"),
             WebOrigin + "/app.js" => ("app.js", "text/javascript; charset=utf-8"),
             WebOrigin + "/board.js" => ("board.js", "text/javascript; charset=utf-8"),
+            WebOrigin + "/controls.js" => ("controls.js", "text/javascript; charset=utf-8"),
+            WebOrigin + "/dom.js" => ("dom.js", "text/javascript; charset=utf-8"),
+            WebOrigin + "/overview.js" => ("overview.js", "text/javascript; charset=utf-8"),
             _ => (null, null)
         };
         if (file is null || e.Request.Method != "GET" ||
@@ -401,10 +404,10 @@ public partial class MainWindow
         return new WebChromeData(palette, WebLabelKeys.ToDictionary(key => key, UiText.Get, StringComparer.Ordinal), navigation, search);
     }
 
-    internal WebNode? ProjectLiveItems(WebControlProjection projection, string id, ItemsControl list, bool enabled)
+    private WebNode? ProjectLiveItems(string id, ItemsControl list, bool enabled, Action<string, Action> register)
     {
         if (ReferenceEquals(list, MemoryProcesses))
-            return ProjectMemoryProcesses(projection, id, enabled);
+            return ProjectMemoryProcesses(id, enabled, register);
         if (list.ItemsSource is not TweakRow[] policies)
             return null;
 
@@ -415,7 +418,7 @@ public partial class MainWindow
             {
                 string command = $"{key}.{suffix}";
                 if (enabled && available)
-                    projection.Register(command, action);
+                    register(command, action);
                 return new WebNode(command, "button", Text: UiText.Get(title), Style: style, Disabled: !enabled || !available);
             }
 
