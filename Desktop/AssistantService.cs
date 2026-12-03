@@ -116,7 +116,7 @@ internal static class AssistantService
             .Append(new { role = "user", content = prompt }).ToArray();
         using var response = await http.PostAsJsonAsync("v1/chat/completions", new
         {
-            model = ShifterEngine.Model, messages, stream = false, max_tokens = 500, temperature = 0.25
+            model = ShifterEngine.Model, messages, stream = false, max_tokens = 2000, temperature = 0.25
         }, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false),
@@ -124,7 +124,7 @@ internal static class AssistantService
         string answer = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()?.Trim() ?? "";
         if (answer.Length == 0)
             throw new InvalidOperationException("The local model returned an empty answer.");
-        return Regex.Replace(answer[..Math.Min(8000, answer.Length)], @"\[(\d+)\]", match =>
+        return Regex.Replace(answer, @"\[(\d+)\]", match =>
             int.TryParse(match.Groups[1].Value, out int index) && index >= 1 && index <= sources.Length ? match.Value : "");
     }
 }

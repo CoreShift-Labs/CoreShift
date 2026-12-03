@@ -14,10 +14,20 @@ public partial class MainWindow
             existing.Activate();
             return;
         }
-        var window = new AssistantWindow(AssistantSnapshot) { Owner = this };
+        var window = new AssistantWindow(AssistantSnapshot, ReadAssistantGpuTemperatureAsync) { Owner = this };
         assistantWindow = window;
         window.Closed += (_, _) => assistantWindow = null;
         window.Show();
+    }
+
+    private async Task<float?> ReadAssistantGpuTemperatureAsync()
+    {
+        if (!preferences.ShowHardwareSensors)
+            return null;
+
+        string? name = dashboardGraphics?.Name ?? await RunInBackground(() =>
+            ReadGraphicsInfo().OrderByDescending(adapter => adapter.VideoMemory).FirstOrDefault()?.Name);
+        return name is null ? null : await RunInBackground(() => ReadDashboardGpu(name).Temperature);
     }
 
     private string AssistantSnapshot()

@@ -21,6 +21,12 @@ if (args is ["--cache-preview"])
     return;
 }
 
+if (args is ["--assistant"])
+{
+    CheckAssistantGpuOverclock();
+    return;
+}
+
 if (args is ["--performance"])
 {
     CheckTweakRestore();
@@ -49,6 +55,32 @@ CheckFocusProfilePhases();
 CheckFocusProcessGroup();
 CheckFocusMeasurements();
 CheckProcessMemoryTrim();
+CheckAssistantGpuOverclock();
+
+static void CheckAssistantGpuOverclock()
+{
+    Require(GpuOverclockAdvice.IsRequested("Можно начать разгон GPU прямо сейчас?"), "GPU overclock question bypasses the policy.");
+    Require(GpuOverclockAdvice.IsRequested("Can I increase the graphics card power limit?"), "English GPU power-limit question bypasses the policy.");
+    Require(GpuOverclockAdvice.IsRequested("А если 84 градуса?", followsGpuQuestion: true), "GPU follow-up bypasses the policy.");
+    Require(GpuOverclockAdvice.IsRequested("А если 84?", followsGpuQuestion: true) &&
+            GpuOverclockAdvice.ReportedCoreTemperature("А если 84?", followsGpuQuestion: true) == 84,
+        "A numeric answer to the GPU temperature question should be interpreted in Celsius.");
+    Require(GpuOverclockAdvice.ReportedCoreTemperature("84") is null, "A bare number outside GPU context was treated as temperature.");
+    Require(GpuOverclockAdvice.IsRequested("Теперь можно?", followsGpuQuestion: true), "GPU approval follow-up bypasses the policy.");
+    Require(!GpuOverclockAdvice.IsRequested("При CPU 84 °C можно разогнать процессор?", followsGpuQuestion: true), "CPU question used the GPU policy.");
+    Require(!GpuOverclockAdvice.IsRequested("Что такое разгон GPU?"), "General explanation was routed as a request to overclock.");
+    Require(GpuOverclockAdvice.ReportedCoreTemperature("Можно разогнать GPU при 84 °C?") == 84, "GPU core threshold was missed.");
+    Require(GpuOverclockAdvice.ReportedCoreTemperature("CPU 84 °C, GPU 79,5 °C") == 79.5f, "CPU temperature was used for GPU.");
+    Require(GpuOverclockAdvice.ReportedCoreTemperature("GPU hotspot 95 °C") is null, "Hotspot was treated as GPU core.");
+    Require(GpuOverclockAdvice.ReportedCoreTemperature("GPU hotspot 95 °C, GPU Core 83 °C") == 83, "GPU core was not selected.");
+    Require(GpuOverclockAdvice.ReportedCoreTemperature("Есть данные только о нагрузке GPU 95%") is null, "GPU load was treated as temperature.");
+    Require(GpuOverclockAdvice.Reply(83, null).StartsWith("Температура ядра GPU 83 °C ниже", StringComparison.Ordinal), "83 °C should be below the threshold.");
+    foreach (float temperature in new[] { 84f, 85f })
+        Require(GpuOverclockAdvice.Reply(temperature, 40).StartsWith("Отложите разгон GPU", StringComparison.Ordinal), $"{temperature} °C should block overclocking.");
+    Require(GpuOverclockAdvice.Reply(null, 84).StartsWith("Отложите разгон GPU", StringComparison.Ordinal), "A sensor reading at the threshold should block overclocking.");
+    Require(GpuOverclockAdvice.Reply(null, null).StartsWith("Для оценки разгона нужен актуальный замер", StringComparison.Ordinal), "Missing GPU temperature should request a measurement.");
+    Console.WriteLine("PASS deterministic GPU overclock advice");
+}
 
 static void CheckTempCleanup()
 {

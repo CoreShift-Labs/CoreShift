@@ -16,6 +16,7 @@ public partial class AssistantWindow : Window
 {
     private readonly List<AssistantService.Turn> history = [];
     private readonly Func<string> snapshot;
+    private readonly Func<Task<float?>> readGpuTemperature;
     private readonly CancellationTokenSource lifetime = new();
     private readonly bool modelAvailable = ShifterEngine.IsInstalled;
     private CancellationTokenSource? activeAnswer;
@@ -23,12 +24,14 @@ public partial class AssistantWindow : Window
     private bool busy;
     private bool readingImage;
     private bool attachDevice;
+    private bool previousGpuOverclock;
     private bool closed;
     private int generation;
 
-    internal AssistantWindow(Func<string> snapshot)
+    internal AssistantWindow(Func<string> snapshot, Func<Task<float?>> readGpuTemperature)
     {
         this.snapshot = snapshot;
+        this.readGpuTemperature = readGpuTemperature;
         InitializeComponent();
         UpdateControls();
         Closed += (_, _) =>
@@ -64,6 +67,7 @@ public partial class AssistantWindow : Window
         activeAnswer?.Cancel();
         Messages.Children.Clear();
         history.Clear();
+        previousGpuOverclock = false;
         image = null;
         attachDevice = false;
         UpdateControls();
@@ -166,13 +170,15 @@ public partial class AssistantWindow : Window
             return;
 
         string question = input.Length > 0 ? input : UiText.Get("Разбери изображение. Если на нём ошибка, объясни, что проверить.");
-        var sources = AssistantService.FindSources(question);
+        bool gpuOverclock = GpuOverclockAdvice.IsRequested(question, previousGpuOverclock);
+        var sources = gpuOverclock ? [] : AssistantService.FindSources(question);
         int turnGeneration = generation;
         var attachment = image;
         AddMessage(UiText.Get("Вы"), input, [], attachment: attachment);
         Question.Clear();
-        if (!modelAvailable)
+        if (!modelAvailable && !gpuOverclock)
         {
+            previousGpuOverclock = false;
             var notes = sources.Select(source => UiText.IsEnglish ? source.English : source.Russian);
             string answer = AssistantService.ShortReply(question) ?? (sources.Length > 0 ? string.Join("\n\n", notes)
                 : UiText.Get("Для этого вопроса нужна локальная модель из установщика CoreShift с Шифтером."));
@@ -192,10 +198,20 @@ public partial class AssistantWindow : Window
         string? notice = null;
         try
         {
-            string? device = includeDevice ? snapshot() : null;
-            string answer = await AssistantService.ReplyAsync(history.ToArray(), question, sources, device, attachment?.Png, request.Token);
+            string answer;
+            if (gpuOverclock)
+            {
+                float? measured = includeDevice ? await readGpuTemperature().WaitAsync(request.Token) : null;
+                answer = GpuOverclockAdvice.Reply(GpuOverclockAdvice.ReportedCoreTemperature(question, previousGpuOverclock), measured);
+            }
+            else
+            {
+                string? device = includeDevice ? snapshot() : null;
+                answer = await AssistantService.ReplyAsync(history.ToArray(), question, sources, device, attachment?.Png, request.Token);
+            }
             if (turnGeneration != generation || closed)
                 return;
+            previousGpuOverclock = gpuOverclock;
             history.Add(new("user", attachment is null ? question : question + "\n[Image attached in this previous turn.]"));
             history.Add(new("assistant", answer));
             if (history.Count > 6)
