@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -21,6 +22,11 @@ public partial class MainWindow
     private bool savingFocusHistory;
     private int focusHistoryRevision;
     private FocusLiveWindow? focusLiveWindow;
+    private FrameTimingSummary? baselineTiming, optimizedTiming;
+    private Button? importBaselineTiming, importOptimizedTiming;
+    private TextBlock? frameTimingHint;
+    private StackPanel? frameTimingComparison;
+    private bool importingFrameTiming, updatingFocusInputs;
 
     private enum FocusTrialStage { Baseline, Ready, Optimized, Complete, Stopped, Failed }
     private sealed record TargetProbe(FocusObservation Observation, ProcessPriorityClass Priority);
@@ -34,6 +40,8 @@ public partial class MainWindow
     {
         public double? BeforeFps { get; init; }
         public double? AfterFps { get; init; }
+        public FrameTimingSummary? BeforeTiming { get; init; }
+        public FrameTimingSummary? AfterTiming { get; init; }
         public FocusTargetResult[] Targets { get; init; } = [];
         public string Label => $"{App} · {Date.ToLocalTime():g}";
     }
@@ -72,6 +80,7 @@ public partial class MainWindow
 
     private void InitializeFocusComparison()
     {
+        InitializeFrameTimingControls();
         focusComparisonTimer.Tick += async (_, _) => await SampleFocusTrialAsync();
         RenderFocusComparison();
     }
@@ -347,34 +356,151 @@ public partial class MainWindow
             FormatGrowth(after.AverageWorkingSet - before.AverageWorkingSet))
         : new FocusTargetMetric(target.Label, "—", "—");
 
-    private void FocusFpsChanged(object sender, TextChangedEventArgs e) => UpdateFocusFps();
+    private void InitializeFrameTimingControls()
+    {
+        if (FocusFpsPanel.Child is not StackPanel content)
+            return;
+        var buttons = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        importBaselineTiming = new Button { Margin = new Thickness(0, 0, 8, 4) };
+        importOptimizedTiming = new Button { Margin = new Thickness(0, 0, 0, 4) };
+        importBaselineTiming.Click += async (_, _) => await ImportFrameTimingAsync(before: true);
+        importOptimizedTiming.Click += async (_, _) => await ImportFrameTimingAsync(before: false);
+        buttons.Children.Add(importBaselineTiming);
+        buttons.Children.Add(importOptimizedTiming);
+        content.Children.Add(buttons);
+        frameTimingHint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
+        frameTimingHint.SetResourceReference(StyleProperty, "SecondaryText");
+        content.Children.Add(frameTimingHint);
+        frameTimingComparison = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        for (int i = 0; i < 3; i++)
+            frameTimingComparison.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(frameTimingComparison);
+    }
+
+    private async Task ImportFrameTimingAsync(bool before)
+    {
+        if (closing || importingFrameTiming || displayedFocusReport is not { } report)
+            return;
+        var picker = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "CSV (*.csv)|*.csv",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (picker.ShowDialog(this) != true)
+            return;
+        importingFrameTiming = true;
+        UpdateFocusFps();
+        try
+        {
+            var stats = await RunInBackground(() => FrameTimingCsv.ReadFile(picker.FileName));
+            if (closing || displayedFocusReport != report)
+                return;
+            // Keep the precise imported average. Format only the displayed value.
+            updatingFocusInputs = true;
+            try
+            {
+                if (before)
+                    baselineTiming = stats;
+                else
+                    optimizedTiming = stats;
+                (before ? BaselineFps : OptimizedFps).Text = stats.AverageFps.ToString("0.###", CultureInfo.CurrentCulture);
+            }
+            finally { updatingFocusInputs = false; }
+            ShowFocusReportStatus("Замер времени кадра загружен.");
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            Debug.WriteLine(ex);
+            if (!closing && displayedFocusReport == report)
+                ShowFocusReportStatus("Не удалось импортировать CSV. Нужен корректный замер одного приложения и одного потока кадров.", true);
+        }
+        finally
+        {
+            importingFrameTiming = false;
+            if (!closing)
+                UpdateFocusFps();
+        }
+    }
+
+    private void FocusFpsChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!updatingFocusInputs)
+        {
+            if (ReferenceEquals(sender, BaselineFps))
+                baselineTiming = null;
+            else if (ReferenceEquals(sender, OptimizedFps))
+                optimizedTiming = null;
+        }
+        UpdateFocusFps();
+    }
+
+    private string[] FrameTimingLines()
+    {
+        var lines = new List<string>(3);
+        AddTiming(baselineTiming, UiText.Get("Без профиля"));
+        AddTiming(optimizedTiming, UiText.Get("С профилем"));
+        if (baselineTiming is { } before && optimizedTiming is { } after)
+            lines.Add(UiText.Format($"Изменение P95: {after.P95Milliseconds - before.P95Milliseconds:+0.00;-0.00;0.00} мс (меньше — лучше)."));
+        return lines.ToArray();
+
+        void AddTiming(FrameTimingSummary? timing, string phase)
+        {
+            if (timing is { } sample)
+                lines.Add(UiText.Format($"{phase}: {sample.FrameCount:N0} кадров · {sample.DurationSeconds:0.0} с · медиана {sample.MedianMilliseconds:0.00} мс · P95 {sample.P95Milliseconds:0.00} мс"));
+        }
+    }
 
     private void UpdateFocusFps()
     {
         if (FocusFpsDelta is null || SaveFpsButton is null)
             return;
-
-        double? before = ReadFps(BaselineFps.Text);
-        double? after = ReadFps(OptimizedFps.Text);
+        double? before = baselineTiming?.AverageFps ?? ReadFps(BaselineFps.Text);
+        double? after = optimizedTiming?.AverageFps ?? ReadFps(OptimizedFps.Text);
+        if (importBaselineTiming is not null && importOptimizedTiming is not null &&
+            frameTimingHint is not null && frameTimingComparison is not null)
+        {
+            importBaselineTiming.Content = UiText.Get("Импорт CSV без профиля");
+            importOptimizedTiming.Content = UiText.Get("Импорт CSV с профилем");
+            frameTimingHint.Text = UiText.Get("CSV PresentMon или другой оверлей: FrameTime, FrameTimeMs или MsBetweenPresents в миллисекундах. Запишите один и тот же сценарий отдельно для каждого замера.");
+            importBaselineTiming.IsEnabled = importOptimizedTiming.IsEnabled = !importingFrameTiming && !savingFocusHistory;
+            var lines = FrameTimingLines();
+            for (int i = 0; i < frameTimingComparison.Children.Count; i++)
+            {
+                var line = (TextBlock)frameTimingComparison.Children[i];
+                line.Text = i < lines.Length ? lines[i] : "";
+                line.Visibility = VisibleWhen(i < lines.Length);
+            }
+            frameTimingComparison.Visibility = VisibleWhen(lines.Length > 0);
+            SaveFpsButton.Content = UiText.Get("Сохранить замеры");
+        }
         FocusFpsDelta.Text = before is { } baseline && after is { } optimized
             ? UiText.Format($"Изменение FPS: {(optimized / baseline - 1) * 100:+0.0;-0.0;0.0}%") : "";
         SaveFpsButton.Visibility = VisibleWhen(preferences.SaveFocusReports);
-        SaveFpsButton.IsEnabled = before.HasValue && after.HasValue && !savingFocusHistory && displayedFocusReport is { } report &&
-            (report.BeforeFps != before || report.AfterFps != after);
+        SaveFpsButton.IsEnabled = (before.HasValue || after.HasValue || displayedFocusReport is { BeforeFps: not null } or { AfterFps: not null }) &&
+            !savingFocusHistory && !importingFrameTiming && displayedFocusReport is { } report &&
+            (report.BeforeFps != before || report.AfterFps != after ||
+             report.BeforeTiming != baselineTiming || report.AfterTiming != optimizedTiming);
     }
 
     private async void SaveFocusFpsClick(object sender, RoutedEventArgs e)
     {
-        if (!preferences.SaveFocusReports || savingFocusHistory || displayedFocusReport is not { } report ||
-            ReadFps(BaselineFps.Text) is not { } baseline || ReadFps(OptimizedFps.Text) is not { } optimized)
+        if (!preferences.SaveFocusReports || savingFocusHistory || importingFrameTiming ||
+            displayedFocusReport is not { } report || !SaveFpsButton.IsEnabled)
             return;
 
-        var updated = report with { BeforeFps = baseline, AfterFps = optimized };
+        var updated = report with
+        {
+            BeforeFps = baselineTiming?.AverageFps ?? ReadFps(BaselineFps.Text),
+            AfterFps = optimizedTiming?.AverageFps ?? ReadFps(OptimizedFps.Text),
+            BeforeTiming = baselineTiming,
+            AfterTiming = optimizedTiming
+        };
         if (await SaveFocusReportAsync(updated) && displayedFocusReport == report)
         {
             displayedFocusReport = updated;
             UpdateFocusHistory();
-            ShowFocusReportStatus("FPS сохранён в отчёте.");
+            ShowFocusReportStatus("Замеры кадров сохранены в отчёте.");
             RenderFocusComparison();
         }
     }
@@ -393,8 +519,15 @@ public partial class MainWindow
             .Select(row => $"{row.Label}: {row.Baseline} → {row.Optimized} ({row.Delta})"));
         if (report.Targets is { Length: > 1 })
             lines.AddRange(report.Targets.Select(CreateTargetMetrics).Select(row => $"{row.Label}: {row.CpuDelta} / {row.MemoryDelta}"));
-        if (FocusFpsDelta.Text.Length > 0)
-            lines.Add($"{UiText.Get("FPS из внешнего оверлея")}: {BaselineFps.Text} → {OptimizedFps.Text} · {FocusFpsDelta.Text}");
+        if (BaselineFps.Text.Length > 0 || OptimizedFps.Text.Length > 0)
+        {
+            string before = (baselineTiming?.AverageFps ?? ReadFps(BaselineFps.Text))?.ToString("0.###", CultureInfo.CurrentCulture) ?? "—";
+            string after = (optimizedTiming?.AverageFps ?? ReadFps(OptimizedFps.Text))?.ToString("0.###", CultureInfo.CurrentCulture) ?? "—";
+            if (before != "—" || after != "—")
+                lines.Add($"{UiText.Get("FPS из внешнего оверлея")}: {before} → {after}" +
+                    (FocusFpsDelta.Text.Length > 0 ? " · " + FocusFpsDelta.Text : ""));
+        }
+        lines.AddRange(FrameTimingLines());
         try
         {
             Clipboard.SetText(string.Join(Environment.NewLine, lines));
@@ -489,14 +622,24 @@ public partial class MainWindow
         focusTrial = null;
         CloseFocusLiveWindow();
         displayedFocusReport = report;
-        BaselineFps.Text = report.BeforeFps?.ToString(CultureInfo.CurrentCulture) ?? "";
-        OptimizedFps.Text = report.AfterFps?.ToString(CultureInfo.CurrentCulture) ?? "";
+        updatingFocusInputs = true;
+        try
+        {
+            baselineTiming = report.BeforeTiming;
+            optimizedTiming = report.AfterTiming;
+            BaselineFps.Text = baselineTiming?.AverageFps.ToString("0.###", CultureInfo.CurrentCulture) ??
+                report.BeforeFps?.ToString(CultureInfo.CurrentCulture) ?? "";
+            OptimizedFps.Text = optimizedTiming?.AverageFps.ToString("0.###", CultureInfo.CurrentCulture) ??
+                report.AfterFps?.ToString(CultureInfo.CurrentCulture) ?? "";
+        }
+        finally { updatingFocusInputs = false; }
         FocusReportStatus.Visibility = Visibility.Collapsed;
         RenderFocusComparison();
     }
 
     private void ResetFocusInputs()
     {
+        baselineTiming = optimizedTiming = null;
         BaselineFps.Clear();
         OptimizedFps.Clear();
     }

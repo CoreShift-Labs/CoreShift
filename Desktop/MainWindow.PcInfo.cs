@@ -16,7 +16,7 @@ public partial class MainWindow
 {
     private static string Unavailable => UiText.Get("Недоступно");
 
-    private sealed record PcInfoRow(string Label, string Value, bool IsGroup = false);
+    private sealed record PcInfoRow(string Label, string Value, bool IsGroup = false, bool Private = false);
     private sealed record PcInfoSection(string Title, IReadOnlyList<PcInfoRow> Rows) : INotifyPropertyChanged
     {
         private bool expanded;
@@ -35,7 +35,7 @@ public partial class MainWindow
     private sealed record PcInfoCard(string Label, string Value, string? Detail);
     private sealed record PcInfoReport(PcInfoCard[] Summary, PcInfoSection[] Sections)
     {
-        public string ToClipboardText()
+        public string ToClipboardText(bool forSharing = false)
         {
             var report = new StringBuilder(UiText.Get("CoreShift · Конфигурация компьютера"));
             foreach (var section in Sections)
@@ -43,6 +43,8 @@ public partial class MainWindow
                 report.AppendLine().AppendLine().Append(section.Title);
                 foreach (var row in section.Rows)
                 {
+                    if (forSharing && row.Private)
+                        continue;
                     report.AppendLine().Append(row.Label).Append(row.Label.EndsWith(':') ? " " : ": ");
                     report.Append(row.Value.Replace(Environment.NewLine, Environment.NewLine + "  ", StringComparison.Ordinal));
                 }
@@ -59,13 +61,15 @@ public partial class MainWindow
             Threads is { } threads ? UiText.Format($"Потоки: {threads}") : null);
     }
 
-    private sealed record MemoryModule(string Slot, string? Model, string? Type, ulong? Capacity,
+    private sealed record MotherboardInfo(string? Manufacturer, string? Model, string? Revision);
+
+    private sealed record MemoryModule(string Slot, string? Manufacturer, string? PartNumber, string? Type, ulong? Capacity,
         uint? ConfiguredSpeed, uint? RatedSpeed, uint? ConfiguredMillivolts, uint Ranks)
     {
         public string Description => JoinDetails(Type, Capacity is { } bytes ? FormatBytes(bytes) : null,
             ConfiguredSpeed is { } configured ? UiText.Format($"{configured:N0} МТ/с (настроено)") : null,
             RatedSpeed is { } rated ? UiText.Format($"{rated:N0} МТ/с (по SMBIOS)") : null,
-            Ranks > 0 ? $"{Ranks}R" : null, Model)
+            Ranks > 0 ? $"{Ranks}R" : null, JoinDetails(Manufacturer, PartNumber))
             ?? Unavailable;
     }
 
@@ -103,7 +107,7 @@ public partial class MainWindow
 
         loadingPcInfo = true;
         PcInfoRefreshButton.IsEnabled = false;
-        PcInfoCopyButton.IsEnabled = false;
+        PcInfoCopyButton.IsEnabled = PcInfoPublicCopyButton.IsEnabled = false;
         PcInfoStatus.Visibility = Visibility.Visible;
         SetStatus(PcInfoStatus, UiText.Get("Получаем сведения о компьютере…"));
         try
@@ -139,7 +143,7 @@ public partial class MainWindow
             if (!closing)
             {
                 PcInfoRefreshButton.IsEnabled = true;
-                PcInfoCopyButton.IsEnabled = pcInfoReport is not null;
+                PcInfoCopyButton.IsEnabled = PcInfoPublicCopyButton.IsEnabled = pcInfoReport is not null;
             }
         }
     }
@@ -154,7 +158,11 @@ public partial class MainWindow
             section.Expanded = expanded;
     }
 
-    private void CopyPcInfoClick(object sender, RoutedEventArgs e)
+    private void CopyPcInfoClick(object sender, RoutedEventArgs e) => CopyPcInfo(forSharing: false);
+
+    private void CopyPublicPcInfoClick(object sender, RoutedEventArgs e) => CopyPcInfo(forSharing: true);
+
+    private void CopyPcInfo(bool forSharing)
     {
         if (pcInfoReport is not { } report || loadingPcInfo)
             return;
@@ -162,7 +170,7 @@ public partial class MainWindow
         PcInfoStatus.Visibility = Visibility.Visible;
         try
         {
-            Clipboard.SetText(report.ToClipboardText());
+            Clipboard.SetText(report.ToClipboardText(forSharing));
             SetStatus(PcInfoStatus, UiText.Get("Отчёт скопирован."));
         }
         catch (ExternalException ex)
@@ -176,9 +184,9 @@ public partial class MainWindow
     {
         string windows = ReadWmiValues("SELECT Caption FROM Win32_OperatingSystem", item => WmiText(item, "Caption"))
             ?? "Windows";
-        string? board = ReadWmiValues("SELECT Manufacturer, Product, Version FROM Win32_BaseBoard", item =>
-            JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "Product"),
-                WmiText(item, "Version") is { } version and not "x.x" ? UiText.Format($"рев. {version}") : null));
+        var boardNames = ReadMotherboards().Select(board => JoinDetails(board.Manufacturer, board.Model,
+            board.Revision is { } version and not "x.x" ? UiText.Format($"рев. {version}") : null)).OfType<string>().ToArray();
+        string? board = boardNames.Length > 0 ? string.Join(Environment.NewLine, boardNames) : null;
         var bios = ReadWmi("SELECT Manufacturer, SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS", item => (
             Version: JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "SMBIOSBIOSVersion")),
             Date: FormatFirmwareDate(WmiText(item, "ReleaseDate")))).FirstOrDefault();
@@ -191,9 +199,7 @@ public partial class MainWindow
         var graphics = ReadGraphicsInfo();
         var storage = ReadStorageInfo();
 
-        var modules = ReadWmi(
-            "SELECT DeviceLocator, BankLabel, Manufacturer, PartNumber, SMBIOSMemoryType, Capacity, ConfiguredClockSpeed, Speed, " +
-            "ConfiguredVoltage, Attributes FROM Win32_PhysicalMemory", ReadMemoryModule);
+        var modules = ReadMemoryModules();
         ulong? installed = modules.Count > 0 && modules.All(module => module.Capacity.HasValue)
             ? modules.Aggregate(0UL, (total, module) => total + module.Capacity.GetValueOrDefault()) : null;
         int[] arrays = ReadWmi("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray WHERE Use = 3",
@@ -296,7 +302,7 @@ public partial class MainWindow
             new(UiText.Get("Мониторы"), AvailableRows(ReadMonitorInfo())),
             new(UiText.Get("Система"),
             [
-                new(UiText.Get("Имя компьютера"), Environment.MachineName),
+                new(UiText.Get("Имя компьютера"), Environment.MachineName, Private: true),
                 new(UiText.Get("Операционная система"), UiText.Format($"{windows} · сборка {Environment.OSVersion.Version.Build} · {RuntimeInformation.OSArchitecture}")),
                 new(UiText.Get("Материнская плата"), board ?? Unavailable),
                 new(UiText.Get("Версия прошивки"), bios.Version ?? Unavailable),
@@ -386,9 +392,16 @@ public partial class MainWindow
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFirmwareType(out uint firmwareType);
 
+    private static List<MotherboardInfo> ReadMotherboards() => ReadWmi("SELECT Manufacturer, Product, Version FROM Win32_BaseBoard",
+        item => new MotherboardInfo(WmiText(item, "Manufacturer"), WmiText(item, "Product"), WmiText(item, "Version")));
+
+    private static List<MemoryModule> ReadMemoryModules() => ReadWmi(
+        "SELECT DeviceLocator, BankLabel, Manufacturer, PartNumber, SMBIOSMemoryType, Capacity, ConfiguredClockSpeed, Speed, " +
+        "ConfiguredVoltage, Attributes FROM Win32_PhysicalMemory", ReadMemoryModule);
+
     private static MemoryModule ReadMemoryModule(ManagementBaseObject item) => new(
         JoinDetails(WmiText(item, "DeviceLocator"), WmiText(item, "BankLabel")) ?? UiText.Get("Модуль памяти"),
-        JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "PartNumber")),
+        WmiText(item, "Manufacturer"), WmiText(item, "PartNumber"),
         (item["SMBIOSMemoryType"] as uint?) switch
         {
             20 => "DDR", 21 => "DDR2", 22 => "DDR2 FB-DIMM", 24 => "DDR3", 26 => "DDR4",

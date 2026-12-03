@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>CoreShift</title>
   <link rel="stylesheet" href="style.css">
-  <script src="board.js" defer></script>
-  <script src="app.js" defer></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <div class="backplane" aria-hidden="true"></div>
@@ -36,33 +35,54 @@
             <div class="heading-actions"><button id="refresh" type="button" class="quiet"><span data-icon="refresh" aria-hidden="true"></span><span id="refresh-label"></span></button></div>
           </div>
           <div class="workbench">
-          <article class="board-card interactive">
-            <div class="board-heading">
-              <div><h2 id="board-title"></h2><p id="board-hint" class="hint"></p></div>
-              <div class="heading-actions"><button id="board-reset" type="button" class="quiet" hidden></button><button id="board-mode" type="button" class="mode-button"></button></div>
-            </div>
-            <div class="board-layout">
+            <section class="board-card" aria-labelledby="board-title">
+              <header class="board-heading">
+                <div><h2 id="board-title"></h2><p id="board-hint" class="hint"></p></div>
+                <div class="heading-actions">
+                  <button id="board-reset" type="button" class="quiet" hidden></button>
+                  <button id="board-mode" type="button" class="mode-button"></button>
+                </div>
+              </header>
               <div class="board-surface" id="board-surface">
                 <div id="board-plan" class="board-plan"></div>
-                <canvas id="board-model" hidden tabindex="0"></canvas>
+                <canvas id="board-model" hidden tabindex="0" aria-describedby="board-hint"></canvas>
               </div>
-            </div>
-            <div class="part-reading">
-              <div><span id="part-label" class="hint"></span><strong id="part-name"></strong><p id="part-detail" class="hint"></p></div>
-              <div id="part-value" class="metric-number"></div>
-              <button id="part-details" type="button" class="quiet"></button>
-            </div>
-            <div id="board-drives" class="board-drives" hidden></div>
-          </article>
-          <section class="readouts" aria-labelledby="readout-title">
-            <header><h2 id="readout-title"></h2><span id="refresh-status" class="badge"></span></header>
-            <article class="metric-card interactive" data-meter="cpu"><div class="meter-heading"><span data-icon="hardware" aria-hidden="true"></span><span id="cpu-label"></span><strong id="cpu-value" class="metric-number">—</strong></div><canvas id="cpu-chart" class="history" aria-hidden="true"></canvas><span id="cpu-detail" class="hint"></span></article>
-            <article class="metric-card interactive" data-meter="ram"><div class="meter-heading"><span data-icon="memory" aria-hidden="true"></span><span id="ram-label"></span><strong id="ram-value" class="metric-number">—</strong></div><canvas id="ram-chart" class="history" aria-hidden="true"></canvas><span id="ram-detail" class="hint"></span></article>
-            <article class="metric-card interactive" data-meter="disk"><div class="meter-heading"><span data-icon="disk" aria-hidden="true"></span><span id="disk-label"></span><strong id="disk-value" class="metric-number">—</strong></div><progress id="disk-meter" max="100" value="0"></progress><span id="disk-detail" class="hint"></span></article>
-          </section>
+              <div class="part-reading">
+                <div><span id="part-label" class="hint"></span><strong id="part-name"></strong><p id="part-detail" class="hint"></p></div>
+                <div id="part-value" class="metric-number"></div>
+                <button id="part-details" type="button" class="quiet"></button>
+              </div>
+              <div id="board-drives" class="board-drives" hidden></div>
+            </section>
+            <section class="readouts" aria-labelledby="readout-title">
+              <header><h2 id="readout-title"></h2><span id="refresh-status" class="sample-status"></span></header>
+              <div class="metric-row" data-meter="cpu">
+                <div class="meter-heading"><span data-icon="hardware" aria-hidden="true"></span><span id="cpu-label"></span><strong id="cpu-value" class="metric-number">—</strong></div>
+                <div class="history-plot" aria-hidden="true">
+                  <canvas id="cpu-chart" class="history"></canvas>
+                  <div class="history-scale"><span>100%</span><span>0%</span></div>
+                </div>
+                <span id="cpu-detail" class="hint"></span>
+              </div>
+              <div class="metric-row" data-meter="ram">
+                <div class="meter-heading"><span data-icon="memory" aria-hidden="true"></span><span id="ram-label"></span><strong id="ram-value" class="metric-number">—</strong></div>
+                <div class="history-plot" aria-hidden="true">
+                  <canvas id="ram-chart" class="history"></canvas>
+                  <div class="history-scale"><span>100%</span><span>0%</span></div>
+                </div>
+                <div class="metric-caption hint"><span id="ram-detail"></span><span id="ram-history-label"></span></div>
+              </div>
+              <div class="metric-row" data-meter="disk">
+                <div class="meter-heading"><span data-icon="disk" aria-hidden="true"></span><span id="disk-label"></span><strong id="disk-value" class="metric-number">—</strong></div>
+                <progress id="disk-meter" aria-labelledby="disk-label" max="100" value="0"></progress>
+                <span id="disk-detail" class="hint"></span>
+              </div>
+            </section>
           </div>
           <div id="overview-actions" class="page-actions">
             <button id="focus" type="button"><span data-icon="focus" aria-hidden="true"></span><span id="focus-label"></span><span data-icon="arrow" aria-hidden="true"></span></button>
+            <button id="quick-diagnosis" type="button"><span data-icon="hardware" aria-hidden="true"></span><span id="quick-diagnosis-label"></span></button>
+            <button id="my-changes" type="button"><span data-icon="compare" aria-hidden="true"></span><span id="my-changes-label"></span></button>
             <button id="snapshots" type="button"><span data-icon="compare" aria-hidden="true"></span><span id="snapshots-label"></span><span data-icon="arrow" aria-hidden="true"></span></button>
           </div>
           <div id="overview-options"></div>
@@ -71,11 +91,11 @@
       </div>
     </main>
   </div>
-  <dialog id="settings" class="settings">
+  <dialog id="settings" class="settings" aria-labelledby="settings-title">
     <header class="dialog-header"><h2 id="settings-title"></h2><button type="button" class="icon-button" id="settings-close"><span class="window-close" aria-hidden="true"></span></button></header>
     <div class="settings-layout"><nav id="settings-tabs"></nav><div id="settings-body" class="projected"></div></div>
   </dialog>
-  <dialog id="search" class="search-dialog">
+  <dialog id="search" class="search-dialog" aria-labelledby="search-title">
     <header class="dialog-header"><h2 id="search-title"></h2><button type="button" class="icon-button" id="search-close"><span class="window-close" aria-hidden="true"></span></button></header>
     <input id="search-query" type="search" autocomplete="off">
     <div id="search-results"></div>

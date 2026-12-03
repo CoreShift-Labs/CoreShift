@@ -16,6 +16,8 @@
             <TextBlock Text="{DynamicResource 'UI:Свободный чат и справка по CoreShift'}" Style="{StaticResource SecondaryText}" Margin="0,3,0,10" />
             <WrapPanel>
                 <Button Content="{DynamicResource 'UI:Новый разговор'}" Click="ClearClick" Margin="0,0,0,3" />
+                <Button x:Name="CheckMemoryButton" Content="{DynamicResource 'UI:Проверить мою ОЗУ'}" Click="CheckMemoryClick" Margin="8,0,0,3"
+                        ToolTip="{DynamicResource 'UI:Сверить данные о памяти с документацией производителей.'}" />
                 <Button x:Name="CancelButton" Content="{DynamicResource 'UI:Остановить ответ'}" Click="CancelClick" Margin="8,0,0,3" Visibility="Collapsed" />
             </WrapPanel>
             <TextBlock x:Name="Status" Style="{StaticResource SecondaryText}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite" />

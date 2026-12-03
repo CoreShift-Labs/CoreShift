@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Principal;
@@ -18,13 +17,9 @@ public partial class App : Application
         base.OnStartup(e);
 
         using var identity = WindowsIdentity.GetCurrent();
-        if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        if (e.Args.Length > 0 && e.Args[0] == AdministratorOperation.Argument)
         {
-#if DEBUG
-            Shutdown(RestartAsAdministrator(e.Args));
-#else
-            Shutdown(1);
-#endif
+            CompleteAdministratorOperation(e.Args);
             return;
         }
 
@@ -49,7 +44,7 @@ public partial class App : Application
             }
         }
 
-        string instanceName = $@"Local\CoreShift.998EEA5D.{identity.User!.Value}.Administrator";
+        string instanceName = $@"Local\CoreShift.998EEA5D.{identity.User!.Value}.Interactive";
         showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, instanceName + ".Show");
         instanceMutex = new Mutex(true, instanceName, out bool firstInstance);
         if (!firstInstance)
@@ -77,40 +72,11 @@ public partial class App : Application
             window.Hide();
     }
 
-#if DEBUG
-    private static int RestartAsAdministrator(string[] arguments)
+    private async void CompleteAdministratorOperation(string[] arguments)
     {
-        if (Environment.ProcessPath is not { } executable)
-            return 1;
-
-        var startInfo = new ProcessStartInfo(executable)
-        {
-            UseShellExecute = true,
-            Verb = "runas",
-            WorkingDirectory = Environment.CurrentDirectory
-        };
-        if (string.Equals(Path.GetFileName(executable), "dotnet.exe", StringComparison.OrdinalIgnoreCase))
-            startInfo.ArgumentList.Add(typeof(App).Assembly.Location);
-        foreach (string argument in arguments)
-            startInfo.ArgumentList.Add(argument);
-
-        try
-        {
-            using var elevated = Process.Start(startInfo);
-            return elevated is null ? 1 : 0;
-        }
-        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
-        {
-            // Windows reports canceled UAC consent as ERROR_CANCELLED.
-            return 0;
-        }
-        catch (Win32Exception ex)
-        {
-            MessageBox.Show(ex.Message, "CoreShift", MessageBoxButton.OK, MessageBoxImage.Error);
-            return 1;
-        }
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        Shutdown(await AdministratorOperation.ExecuteAsync(arguments));
     }
-#endif
 
     private void StartUpdateWorker(string parent, string ready, string version)
     {

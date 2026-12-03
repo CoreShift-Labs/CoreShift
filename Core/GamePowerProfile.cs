@@ -6,6 +6,9 @@ namespace SmartResourceDispatcher.Core;
 
 internal sealed class GamePowerProfile : IDisposable
 {
+    internal const string MutexName = @"Global\SmartResourceDispatcher.GamePowerPlan";
+    private static readonly string RecoveryFile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreShift", "game-power-recovery.txt");
     private static readonly Guid HighPerformance = new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
     private readonly Dictionary<int, Process> games = [];
     private Guid? originalPlan;
@@ -15,7 +18,8 @@ internal sealed class GamePowerProfile : IDisposable
     internal static bool IsAvailable()
     {
         uint size = 0;
-        return PowerReadFriendlyName(0, in HighPerformance, 0, 0, 0, ref size) == 0 && size > 0;
+        uint result = PowerReadFriendlyName(0, in HighPerformance, 0, 0, 0, ref size);
+        return result is 0 or 234 && size > 0;
     }
 
     internal void Track(Process process)
@@ -65,6 +69,27 @@ internal sealed class GamePowerProfile : IDisposable
             return;
         }
 
+        // A plan chosen outside CoreShift supersedes our temporary change, even if the session is still active.
+        if (originalPlan is not null)
+        {
+            try
+            {
+                if (ReadActivePlan() != HighPerformance)
+                {
+                    originalPlan = null;
+                    File.Delete(RecoveryFile);
+                    reportedRestoreFailure = false;
+                    report(UiText.Get("План питания изменён в Windows. Сохранён текущий план."));
+                }
+            }
+            catch (Exception ex) when (IsRecoveryError(ex))
+            {
+                if (!reportedRestoreFailure)
+                    report(UiText.Format($"Не удалось восстановить план питания: {ex.Message}"));
+                reportedRestoreFailure = true;
+            }
+        }
+
         if (attemptedForSession)
             return;
 
@@ -74,11 +99,19 @@ internal sealed class GamePowerProfile : IDisposable
             Guid current = ReadActivePlan();
             if (current == HighPerformance)
                 return;
-            Check(PowerSetActiveScheme(0, in HighPerformance));
+            // Record the original plan before changing a machine-wide setting.
+            WriteRecovery(current);
+            try { Check(PowerSetActiveScheme(0, in HighPerformance)); }
+            catch
+            {
+                if (ReadActivePlan() != HighPerformance)
+                    File.Delete(RecoveryFile);
+                throw;
+            }
             originalPlan = current;
             report(UiText.Get("Включён план питания «Высокая производительность»."));
         }
-        catch (Win32Exception ex)
+        catch (Exception ex) when (IsRecoveryError(ex))
         {
             report(UiText.Format($"Не удалось переключить план питания: {ex.Message}"));
         }
@@ -101,11 +134,12 @@ internal sealed class GamePowerProfile : IDisposable
                 report(UiText.Get("План питания изменён в Windows. Сохранён текущий план."));
             }
 
+            File.Delete(RecoveryFile);
             originalPlan = null;
             reportedRestoreFailure = false;
             return true;
         }
-        catch (Win32Exception ex)
+        catch (Exception ex) when (IsRecoveryError(ex))
         {
             if (!reportedRestoreFailure)
                 report(UiText.Format($"Не удалось восстановить план питания: {ex.Message}"));
@@ -113,6 +147,103 @@ internal sealed class GamePowerProfile : IDisposable
             return false;
         }
     }
+
+    internal sealed record RecoveryPlan(Guid Original, string Name);
+
+    internal static RecoveryPlan? ReadInterruptedPlan() => WithPowerMutex<RecoveryPlan?>(null, () =>
+    {
+        if (ReadRecovery() is not { } original)
+            return null;
+        if (!CanRecover(ReadActivePlan(), original))
+        {
+            File.Delete(RecoveryFile);
+            return null;
+        }
+        return new RecoveryPlan(original, ReadPlanName(original));
+    });
+
+    internal static bool RestoreInterruptedPlan(Guid expected) => WithPowerMutex(false, () =>
+    {
+        if (ReadRecovery() is not { } original || original != expected)
+            return false;
+        if (!CanRecover(ReadActivePlan(), original))
+        {
+            File.Delete(RecoveryFile);
+            return false;
+        }
+        Check(PowerSetActiveScheme(0, in original));
+        File.Delete(RecoveryFile);
+        return true;
+    });
+
+    internal static bool CanRecover(Guid current, Guid original) =>
+        current == HighPerformance && original != HighPerformance && original != Guid.Empty;
+
+    internal static bool IsRecoveryError(Exception ex) => ex is Win32Exception or IOException or UnauthorizedAccessException
+        or System.Security.SecurityException or InvalidDataException;
+
+    private static T WithPowerMutex<T>(T busy, Func<T> action)
+    {
+        using var mutex = new Mutex(false, MutexName);
+        try
+        {
+            if (!mutex.WaitOne(0))
+                return busy;
+        }
+        catch (AbandonedMutexException) { }
+
+        try { return action(); }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    private static Guid? ReadRecovery()
+    {
+        try
+        {
+            using var stream = new FileStream(RecoveryFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length != 36)
+                throw new InvalidDataException(UiText.Get("Не удалось прочитать копию плана питания."));
+            Span<byte> buffer = stackalloc byte[36];
+            stream.ReadExactly(buffer);
+            return Guid.TryParseExact(System.Text.Encoding.ASCII.GetString(buffer), "D", out var value)
+                && value != Guid.Empty && value != HighPerformance
+                ? value : throw new InvalidDataException(UiText.Get("Не удалось прочитать копию плана питания."));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
+    private static void WriteRecovery(Guid original)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(RecoveryFile)!);
+        string pending = RecoveryFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(System.Text.Encoding.ASCII.GetBytes(original.ToString("D")));
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(pending, RecoveryFile, overwrite: true);
+        }
+        finally { File.Delete(pending); }
+    }
+
+    private static string ReadPlanName(Guid scheme)
+    {
+        uint size = 0;
+        uint status = PowerReadFriendlyName(0, in scheme, 0, 0, 0, ref size);
+        if (status is not (0 or 234) || size is < 2 or > 4096)
+            return scheme.ToString("D");
+        var buffer = new byte[size];
+        if (ReadFriendlyName(0, in scheme, 0, 0, buffer, ref size) != 0 || size > buffer.Length)
+            return scheme.ToString("D");
+        string name = System.Text.Encoding.Unicode.GetString(buffer, 0, (int)size).TrimEnd('\0');
+        return string.IsNullOrWhiteSpace(name) ? scheme.ToString("D") : name;
+    }
+
+    [DllImport("powrprof.dll", EntryPoint = "PowerReadFriendlyName")]
+    private static extern uint ReadFriendlyName(nint userRoot, in Guid schemeGuid, nint subGroup, nint setting,
+        [Out] byte[] buffer, ref uint bufferSize);
 
     public void Dispose()
     {

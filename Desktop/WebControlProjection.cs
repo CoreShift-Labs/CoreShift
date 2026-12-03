@@ -18,8 +18,10 @@ internal sealed record WebNode(
     string[]? Options = null, WebNode[]? Children = null, string? Name = null);
 
 // The web shell uses the same commands, view state and validation as the native shell.
-internal sealed class WebControlProjection(Window owner)
+internal sealed class WebControlProjection(Window owner, WebControlProjection.ProjectItems projectItems)
 {
+    internal delegate WebNode? ProjectItems(string id, ItemsControl list, bool enabled, Action<string, Action> register);
+
     private sealed record ItemView(long Id, FrameworkElement? Content);
     private readonly ConditionalWeakTable<ItemsControl, ConditionalWeakTable<object, ItemView>> views = new();
     private readonly Dictionary<string, Action<JsonElement>> commands = new(StringComparer.Ordinal);
@@ -111,7 +113,9 @@ internal sealed class WebControlProjection(Window owner)
         string style = IsStyle(block, "PageTitle") ? "title" : IsStyle(block, "SectionTitle") ? "heading" :
             IsStyle(block, "MetricValue") ? "metric" : IsStyle(block, "SecondaryText") ? "muted" :
             block.FontWeight >= FontWeights.SemiBold ? "strong" : "body";
-        return new(id, "text", Text: block.Text, Style: style);
+        double statusHeight = AutomationProperties.GetLiveSetting(block) != AutomationLiveSetting.Off &&
+            double.IsFinite(block.Height) ? block.Height : 0;
+        return new(id, "text", Text: block.Text, Style: style, Height: statusHeight);
     }
 
     private WebNode Expand(string id, Expander expander, bool enabled)
@@ -209,6 +213,9 @@ internal sealed class WebControlProjection(Window owner)
 
     private WebNode Items(string id, ItemsControl list, bool enabled)
     {
+        if (projectItems(id, list, enabled, Register) is { } direct)
+            return direct with { Label = GetLabel(list), Height = LimitHeight(list) };
+
         var cache = views.GetValue(list, _ => new ConditionalWeakTable<object, ItemView>());
         var rows = new List<WebNode>(list.Items.Count);
         bool selectable = list is ListBox { SelectionMode: SelectionMode.Single } &&

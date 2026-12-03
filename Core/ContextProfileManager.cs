@@ -62,7 +62,7 @@ internal sealed class ContextProfileManager
         Action<int, DateTime>? processFocused = null, Func<bool>? applyProfile = null, bool followInBackground = false,
         bool requireAllTargets = false, Action<PriorityUpdate>? priorityChanged = null)
     {
-        using var powerMutex = useGamePowerPlan ? new Mutex(false, @"Global\SmartResourceDispatcher.GamePowerPlan") : null;
+        using var powerMutex = useGamePowerPlan ? new Mutex(false, GamePowerProfile.MutexName) : null;
         try
         {
             if (!mutex.WaitOne(0))

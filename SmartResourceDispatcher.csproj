@@ -12,6 +12,7 @@
     <Compile Remove="Tests/**/*.cs" />
     <Compile Remove="Desktop/**/*.cs" />
     <EmbeddedResource Include="Core/English.json" LogicalName="CoreShift.English.json" />
+    <EmbeddedResource Include="knowledge/memory.json" LogicalName="CoreShift.Knowledge.Memory.json" />
     <InternalsVisibleTo Include="SmartResourceDispatcher.Checks" />
     <InternalsVisibleTo Include="CoreShift.Desktop" />
   </ItemGroup>

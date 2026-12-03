@@ -12,8 +12,29 @@ public partial class MainWindow
 {
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private sealed record SettingChoice(WindowsTweak Tweak, int OnValue, string? SupportIssue = null);
-    private sealed record SettingRow(SettingChoice Choice, string Name, string Detail, string Status,
-        bool CanEnable, bool CanDisable, bool CanRestore);
+    private sealed class SettingRow(SettingChoice choice, string name, string detail, string status,
+        bool canEnable, bool canDisable, bool canRestore) : INotifyPropertyChanged
+    {
+        public SettingChoice Choice { get; } = choice;
+        public string Name { get; private set; } = name;
+        public string Detail { get; private set; } = detail;
+        public string Status { get; private set; } = status;
+        public bool CanEnable { get; private set; } = canEnable;
+        public bool CanDisable { get; private set; } = canDisable;
+        public bool CanRestore { get; private set; } = canRestore;
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public void Update(SettingRow current)
+        {
+            Name = current.Name;
+            Detail = current.Detail;
+            Status = current.Status;
+            CanEnable = current.CanEnable;
+            CanDisable = current.CanDisable;
+            CanRestore = current.CanRestore;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+        }
+    }
     private sealed record WallpaperBackup(string Original, string Applied);
 
     private static SettingChoice UserSetting(string id, string name, string detail, string key, string property, int on = 1,
@@ -54,7 +75,13 @@ public partial class MainWindow
             ? new[] { (WindowsProtectionItems, ProtectionChoices) }
             : new[] { (WindowsAppearanceItems, AppearanceChoices), (WindowsTaskbarItems, TaskbarChoices) };
         foreach (var (target, choices) in groups)
-            target.ItemsSource = choices.Select(ReadChoice).ToArray();
+        {
+            if (target.ItemsSource is not SettingRow[] rows)
+                target.ItemsSource = choices.Select(ReadChoice).ToArray();
+            else
+                foreach (var row in rows)
+                    row.Update(ReadChoice(row.Choice));
+        }
         if (PersonalizationNav.IsChecked == true)
         {
             WallpaperRestoreButton.IsEnabled = ReadWallpaperBackup() is not null;
@@ -97,18 +124,20 @@ public partial class MainWindow
         try
         {
             var tweak = row.Choice.Tweak with { AppliedValue = enable ? row.Choice.OnValue : 1 - row.Choice.OnValue };
-            await TrackOperation(RunInBackground(() =>
-            {
-                bool changed = TweaksEngine.Change(tweak, restore);
-                if (changed && tweak.Hive == RegistryHive.CurrentUser)
-                    _ = SendMessageTimeout(new IntPtr(0xffff), 0x001a, 0, "ImmersiveColorSet", 2, 150, out _);
-                return changed;
-            }));
+            bool changed = await ChangeTweakWithPrivilegesAsync(tweak, restore);
+            if (changed && tweak.Hive == RegistryHive.CurrentUser)
+                _ = SendMessageTimeout(new IntPtr(0xffff), 0x001a, 0, "ImmersiveColorSet", 2, 150, out _);
             if (!closing && tweak.Hive == RegistryHive.CurrentUser) UpdateAppearance();
             SetStatus(status, UiText.Get("Параметр Windows сохранён."));
         }
         catch (Exception ex) when (IsSystemError(ex)) { SetStatus(status, ex.Message, error: true); }
-        finally { changingWindowsSetting = false; if (!closing) LoadWindowsSettings(); }
+        finally
+        {
+            changingWindowsSetting = false;
+            if (!closing)
+                row.Update(ReadChoice(row.Choice));
+            SendWebState();
+        }
     }
 
     private static string AutomationOperation(Button button) => System.Windows.Automation.AutomationProperties.GetAutomationId(button);

@@ -17,6 +17,7 @@ public partial class AssistantWindow : Window
     private readonly List<AssistantService.Turn> history = [];
     private readonly Func<string> snapshot;
     private readonly Func<Task<float?>> readGpuTemperature;
+    private readonly Func<Task<MemoryKnowledge.Configuration>> readMemory;
     private readonly CancellationTokenSource lifetime = new();
     private readonly bool modelAvailable = ShifterEngine.IsInstalled;
     private CancellationTokenSource? activeAnswer;
@@ -28,10 +29,12 @@ public partial class AssistantWindow : Window
     private bool closed;
     private int generation;
 
-    internal AssistantWindow(Func<string> snapshot, Func<Task<float?>> readGpuTemperature)
+    internal AssistantWindow(Func<string> snapshot, Func<Task<float?>> readGpuTemperature,
+        Func<Task<MemoryKnowledge.Configuration>> readMemory)
     {
         this.snapshot = snapshot;
         this.readGpuTemperature = readGpuTemperature;
+        this.readMemory = readMemory;
         InitializeComponent();
         UpdateControls();
         Closed += (_, _) =>
@@ -47,6 +50,7 @@ public partial class AssistantWindow : Window
     {
         bool canAttach = modelAvailable && !busy && !readingImage;
         SubmitButton.IsEnabled = !busy && !readingImage;
+        CheckMemoryButton.IsEnabled = SubmitButton.IsEnabled && image is null;
         PhotoButton.IsEnabled = canAttach;
         AttachmentButton.IsEnabled = canAttach;
         Attachments.Visibility = modelAvailable ? Visibility.Visible : Visibility.Collapsed;
@@ -163,34 +167,44 @@ public partial class AssistantWindow : Window
         }
     }
 
-    private async void SubmitClick(object sender, RoutedEventArgs e)
+    private async void SubmitClick(object sender, RoutedEventArgs e) => await SubmitAsync();
+
+    private async void CheckMemoryClick(object sender, RoutedEventArgs e) => await SubmitAsync(checkMemory: true);
+
+    private async Task SubmitAsync(bool checkMemory = false)
     {
-        string input = Question.Text.Trim();
-        if (busy || readingImage || (input.Length == 0 && image is null))
+        string input = checkMemory ? UiText.Get("Что можно настроить в моей оперативной памяти?") : Question.Text.Trim();
+        if (busy || readingImage || (checkMemory && image is not null) || (input.Length == 0 && image is null))
             return;
 
         string question = input.Length > 0 ? input : UiText.Get("Разбери изображение. Если на нём ошибка, объясни, что проверить.");
-        bool gpuOverclock = GpuOverclockAdvice.IsRequested(question, previousGpuOverclock);
-        var sources = gpuOverclock ? [] : AssistantService.FindSources(question);
+        bool gpuOverclock = !checkMemory && GpuOverclockAdvice.IsRequested(question, previousGpuOverclock);
+        var memoryTopic = checkMemory ? MemoryKnowledge.Topic.Tuning
+            : !gpuOverclock && image is null ? MemoryKnowledge.IdentifyTopic(question) : null;
+        bool includeDevice = attachDevice;
+        bool readConfiguration = memoryTopic.HasValue && (checkMemory || includeDevice || MemoryKnowledge.RequestsLocalConfiguration(question));
         int turnGeneration = generation;
         var attachment = image;
         AddMessage(UiText.Get("Вы"), input, [], attachment: attachment);
-        Question.Clear();
-        if (!modelAvailable && !gpuOverclock)
+        if (!checkMemory)
+            Question.Clear();
+        attachDevice = false;
+        image = null;
+
+        var sources = gpuOverclock || memoryTopic.HasValue ? [] : AssistantService.FindSources(question);
+        var links = sources.Select(source => (source.Title, source.Link)).ToArray();
+        if (!modelAvailable && !gpuOverclock && !memoryTopic.HasValue)
         {
             previousGpuOverclock = false;
             var notes = sources.Select(source => UiText.IsEnglish ? source.English : source.Russian);
             string answer = AssistantService.ShortReply(question) ?? (sources.Length > 0 ? string.Join("\n\n", notes)
                 : UiText.Get("Для этого вопроса нужна локальная модель из установщика CoreShift с Шифтером."));
-            AddMessage(UiText.Get("Шифтер"), answer, sources);
+            AddMessage(UiText.Get("Шифтер"), answer, links);
             return;
         }
 
-        bool includeDevice = attachDevice;
-        attachDevice = false;
-        image = null;
         busy = true;
-        UpdateControls();
+        UpdateControls(readConfiguration ? UiText.Get("Читаю конфигурацию памяти…") : null);
         Question.Focus();
 
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -198,6 +212,18 @@ public partial class AssistantWindow : Window
         string? notice = null;
         try
         {
+            if (memoryTopic is { } topic)
+            {
+                var configuration = readConfiguration ? await readMemory().WaitAsync(request.Token) : null;
+                if (turnGeneration != generation || closed)
+                    return;
+                var reply = MemoryKnowledge.Reply(topic, configuration);
+                previousGpuOverclock = false;
+                RememberReply(question, reply.Text);
+                AddMessage(UiText.Get("Шифтер"), reply.Text, reply.Sources.Select(source => (source.Title, source.Url)).ToArray());
+                return;
+            }
+
             string answer;
             if (gpuOverclock)
             {
@@ -212,11 +238,8 @@ public partial class AssistantWindow : Window
             if (turnGeneration != generation || closed)
                 return;
             previousGpuOverclock = gpuOverclock;
-            history.Add(new("user", attachment is null ? question : question + "\n[Image attached in this previous turn.]"));
-            history.Add(new("assistant", answer));
-            if (history.Count > 6)
-                history.RemoveRange(0, history.Count - 6);
-            AddMessage(UiText.Get("Шифтер"), answer, sources, citedOnly: true);
+            RememberReply(attachment is null ? question : question + "\n[Image attached in this previous turn.]", answer);
+            AddMessage(UiText.Get("Шифтер"), answer, links, citedOnly: true);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or KeyNotFoundException
                 or InvalidOperationException or IOException or Win32Exception or UnauthorizedAccessException)
@@ -224,8 +247,9 @@ public partial class AssistantWindow : Window
             if (!closed && turnGeneration == generation)
             {
                 notice = request.IsCancellationRequested ? UiText.Get("Ответ остановлен.")
+                    : memoryTopic.HasValue ? UiText.Get("Не удалось открыть справку по ОЗУ. Повтори запрос.")
                     : UiText.Get("Шифтер не смог ответить. Повторите запрос или попробуйте уменьшить фото.");
-                if (string.IsNullOrWhiteSpace(Question.Text))
+                if (!checkMemory && string.IsNullOrWhiteSpace(Question.Text))
                 {
                     Question.Text = input;
                     image = attachment;
@@ -241,7 +265,15 @@ public partial class AssistantWindow : Window
         }
     }
 
-    private void AddMessage(string title, string text, AssistantService.Source[] sources, bool citedOnly = false,
+    private void RememberReply(string question, string answer)
+    {
+        history.Add(new("user", question));
+        history.Add(new("assistant", answer));
+        if (history.Count > 6)
+            history.RemoveRange(0, history.Count - 6);
+    }
+
+    private void AddMessage(string title, string text, (string Title, Uri Link)[] sources, bool citedOnly = false,
         AssistantImage? attachment = null)
     {
         var stack = new StackPanel { Margin = new Thickness(3, 4, 3, 13) };

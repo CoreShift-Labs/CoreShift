@@ -106,6 +106,7 @@ public partial class MainWindow
     private void UpdateAppearance()
     {
         StopDashboardEffects();
+        webChromeData = null;
         lightTheme = AppAppearance.Apply(preferences);
         ApplyWindowMaterial();
         settingsWindow?.UpdateMaterial(lightTheme);
@@ -327,7 +328,9 @@ public partial class MainWindow
             Create("Проводник", "Расширения, скрытые файлы и папки", "Раздел", "explorer file extensions hidden",
                 () => { PersonalizationNav.IsChecked = true; PersonalizationTabs.SelectedIndex = 1; BringControlIntoView(PersonalizationTabs); }),
             Page("Профиль фокуса", "Приоритет программы и отчёт по сеансу", "focus process priority games", ProfileNav),
-            Page("До и после", "Сравнить память и место на диске", "snapshot compare before after до после", SnapshotsNav),
+            Create("Что тормозит ПК?", "Запустить минутный замер", "Действие", "diagnosis slow cpu memory", () => OpenQuickDiagnosisClick(this, new RoutedEventArgs())),
+        Create("Мои изменения", "Посмотреть доступные откаты", "Действие", "changes restore undo откат", () => OpenMyChangesClick(this, new RoutedEventArgs())),
+        Page("До и после", "Сравнить память и место на диске", "snapshot compare before after до после", SnapshotsNav),
             Create("Компоненты Windows", "DirectPlay, .NET Framework и WinSxS", "Раздел", "dism optional features",
                 () => { TweaksNav.IsChecked = true; MaintenanceActions.SelectedIndex = 2; }),
             Create("Гибернация и быстрый запуск", "Проверить режимы сна", "Раздел", "hibernate fast startup sleep питание",

@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "cards": [
+    {
+      "id": "memory-tuning-checklist",
+      "topics": ["tuning"],
+      "ru": "Перед настройкой памяти сравни три вещи: текущую скорость, характеристики точной модели комплекта ОЗУ и поддерживаемые режимы для своей платы и процессора. Профиль из спецификации комплекта имеет смысл сверить с руководством платы и её списком совместимой памяти.",
+      "en": "Before tuning memory, compare the current speed, the specifications of the exact memory kit, and the modes supported by your board and CPU. Check the kit's advertised profile against the board manual and memory compatibility list.",
+      "sources": [
+        { "title": "Intel · XMP Compatibility", "url": "https://www.intel.com/content/www/us/en/support/articles/000060130/processors.html", "checkedOn": "2026-11-30" },
+        { "title": "AMD · Ryzen Memory Compatibility List", "url": "https://www.amd.com/en/products/processors/ryzen-compatible-memory.html", "checkedOn": "2026-11-30" }
+      ]
+    },
+    {
+      "id": "intel-xmp-compatibility",
+      "topics": ["xmp"],
+      "ru": "XMP — готовые профили частоты и таймингов для совместимых модулей ОЗУ. Проверь маркировку комплекта, документацию платы и сведения о процессоре. Если связка поддерживается, название пункта и порядок выбора профиля ищи в руководстве к своему UEFI.",
+      "en": "XMP provides predefined speed and timing profiles for compatible RAM. Check the exact kit, motherboard documentation, and CPU specifications. If the combination is supported, use the board's UEFI manual to find the profile menu.",
+      "sources": [
+        { "title": "Intel · How to Determine XMP Compatibility", "url": "https://www.intel.com/content/www/us/en/support/articles/000060130/processors.html", "checkedOn": "2026-11-30" }
+      ]
+    },
+    {
+      "id": "amd-expo-compatibility",
+      "topics": ["expo"],
+      "ru": "EXPO — профили настройки DDR5 для AMD Ryzen на сокете AM5. Для проверки начинай с точного номера комплекта ОЗУ и модели платы. Сверь комплект со списком AMD, а доступность профиля в UEFI — с руководством платы.",
+      "en": "EXPO provides DDR5 memory profiles for AMD Ryzen on socket AM5. Start with the exact kit part number and motherboard model. Check the kit against AMD's compatibility list and use the board manual to verify profile availability in UEFI.",
+      "sources": [
+        { "title": "AMD · EXPO Technology", "url": "https://www.amd.com/en/products/processors/technologies/expo.html", "checkedOn": "2026-11-30" },
+        { "title": "AMD · Ryzen Memory Compatibility List", "url": "https://www.amd.com/en/products/processors/ryzen-compatible-memory.html", "checkedOn": "2026-11-30" }
+      ]
+    },
+    {
+      "id": "windows-configured-memory-speed",
+      "topics": ["speed"],
+      "ru": "Открой «О компьютере → Оперативная память» и посмотри скорость с пометкой «настроено». Это значение, которое Windows сообщает из SMBIOS. Если показания расходятся со спецификацией комплекта или поля нет, проверь текущий режим и активный профиль в UEFI.",
+      "en": "Open About this PC → Memory and look for the configured speed. This is the value Windows reports from SMBIOS. If it differs from the kit's specifications or is missing, check the current speed and active profile in UEFI.",
+      "sources": [
+        { "title": "Microsoft Learn · Win32_PhysicalMemory", "url": "https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-physicalmemory", "checkedOn": "2026-11-30" }
+      ]
+    },
+    {
+      "id": "asrock-h470m-hdv-m2-i7-10700kf",
+      "topics": ["tuning", "speed", "xmp"],
+      "match": { "boardManufacturer": "ASRock", "boardModel": "H470M-HDV/M.2", "processorModel": "i7-10700KF" },
+      "documentedMaxMtps": 2933,
+      "ru": "Для этой связки ASRock и Intel указывают DDR4 до 2933 МТ/с. Плата поддерживает XMP 2.0. Проверь совместимость по точной маркировке комплекта и сравни установленный режим в UEFI с режимами из спецификации платы.",
+      "en": "ASRock and Intel list DDR4 up to 2933 MT/s for this combination. The board supports XMP 2.0. Check compatibility using the exact kit part number and compare the configured UEFI setting with the modes in the board specifications.",
+      "sources": [
+        { "title": "ASRock · H470M-HDV/M.2 Specifications", "url": "https://www.asrock.com/mb/Intel/H470M-HDVM.2/index.asp#Specification", "checkedOn": "2026-11-30" },
+        { "title": "Intel · Core i7-10700KF Specifications", "url": "https://www.intel.com/content/www/us/en/products/sku/199325/intel-core-i710700kf-processor-16m-cache-up-to-5-10-ghz/specifications.html", "checkedOn": "2026-11-30" }
+      ]
+    }
+  ]
+}

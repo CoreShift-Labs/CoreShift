@@ -97,7 +97,7 @@ public partial class MainWindow
         SetStatus(DownloadLimitStatus, UiText.Get("Обновляем политику загрузок…"));
         try
         {
-            bool changed = await RunInBackground(() => TweaksEngine.Change(tweak, restore));
+            bool changed = await ChangeTweakWithPrivilegesAsync(tweak, restore);
             SetStatus(DownloadLimitStatus, (restore, changed) switch
             {
                 (false, true) => UiText.Format($"Записан лимит {tweak.AppliedValue}%."),
@@ -180,7 +180,7 @@ public partial class MainWindow
         SetStatus(IndexExclusionStatus, UiText.Get("Обновляем правила индексации…"));
         try
         {
-            bool changed = await RunInBackground(() => SearchIndexExclusions.Change(folder, restore));
+            bool changed = await ChangeIndexWithPrivilegesAsync(folder, restore);
             SetStatus(IndexExclusionStatus, (restore, changed) switch
             {
                 (false, true) => UiText.Format($"Папка исключена из индексации: {folder}"),
@@ -211,8 +211,11 @@ public partial class MainWindow
     private void OpenTweakSettingsClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string uri })
-            OpenWindowsTool(new ProcessStartInfo(uri) { UseShellExecute = true }, PrivacyStatus);
+            OpenTweakSettings(uri);
     }
+
+    private void OpenTweakSettings(string uri) =>
+        OpenWindowsTool(new ProcessStartInfo(uri) { UseShellExecute = true }, PrivacyStatus);
 
     private void OpenStartupImpactClick(object sender, RoutedEventArgs e)
     {
@@ -225,7 +228,10 @@ public partial class MainWindow
         try
         {
             using var process = Process.Start(startInfo);
-            status.Visibility = Visibility.Collapsed;
+            if (ReferenceEquals(status, PrivacyStatus))
+                SetStatus(status, "");
+            else
+                status.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex) when (IsSystemError(ex))
         {

@@ -16,6 +16,7 @@ public partial class MainWindow
     private readonly record struct ProcessMemoryKey(int Pid, DateTime StartedUtc);
     private sealed record ProcessMemory(ProcessMemoryKey Key, string Name, long Bytes, bool CanTrim);
     private sealed record ProcessMemorySample(DateTimeOffset At, Dictionary<ProcessMemoryKey, ProcessMemory> Processes);
+    private sealed record ProcessMemoryHistoryPoint(DateTimeOffset At, Dictionary<ProcessMemoryKey, long> WorkingSets);
     private sealed record MemoryPoint(DateTimeOffset At, MemorySnapshot Snapshot);
     private sealed record MemoryRead(MemoryPoint? System, ProcessMemorySample? Processes);
     private sealed record MemoryPagefileRow(string Name, uint? CurrentMiB, uint? AllocatedMiB, uint? PeakMiB, ulong? FreeBytes)
@@ -71,7 +72,7 @@ public partial class MainWindow
     private static readonly TimeSpan processGrowthWindow = TimeSpan.FromMinutes(2);
     private readonly DispatcherTimer memoryTimer = new() { Interval = memoryInterval };
     private readonly Queue<MemoryPoint> memoryHistory = [];
-    private readonly Queue<ProcessMemorySample> processHistory = [];
+    private readonly Queue<ProcessMemoryHistoryPoint> processHistory = [];
     private readonly ObservableCollection<ProcessMemoryRow> memoryRows = [];
     private readonly Dictionary<ProcessMemoryKey, ProcessMemoryRow> memoryRowsByProcess = [];
     private ListCollectionView? memoryProcessView;
@@ -82,8 +83,33 @@ public partial class MainWindow
     private bool readingPagefiles;
     private bool trimmingProcess;
     private readonly Dictionary<ProcessMemoryKey, ProcessMemory> memoryTrimQueue = [];
+    private int memoryTrimMeasurement;
 
     private bool MemoryDiagnosticsVisible => MemoryPage.IsVisible && WindowState != WindowState.Minimized;
+
+    private WebNode ProjectMemoryProcesses(string id, bool enabled, Action<string, Action> register)
+    {
+        var rows = MemoryProcesses.Items.OfType<ProcessMemoryRow>().Select(row =>
+        {
+            string key = $"{id}.{row.Pid}.{row.Data.Key.StartedUtc.Ticks}";
+            if (enabled)
+                register(key, () =>
+                {
+                    if (MemoryProcesses.IsEnabled && MemoryProcesses.Items.Contains(row))
+                        MemoryProcesses.SelectedItem = row;
+                });
+
+            return new WebNode(key, "choice", Selected: ReferenceEquals(row, MemoryProcesses.SelectedItem), Disabled: !enabled,
+                Children: [new WebNode($"{key}.fields", "grid", Children:
+                [
+                    new($"{key}.name", "text", Text: row.Name),
+                    new($"{key}.pid", "text", Text: row.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), Column: 1, Style: "muted"),
+                    new($"{key}.usage", "text", Text: row.WorkingSet, Column: 2),
+                    new($"{key}.growth", "text", Text: row.Growth, Column: 3)
+                ])]);
+        }).ToArray();
+        return new WebNode(id, "items", Children: rows);
+    }
 
     private void InitializeMemoryDiagnostics()
     {
@@ -149,6 +175,7 @@ public partial class MainWindow
                 RenderMemoryProcesses(current);
             else
                 SetStatus(MemoryProcessStatus, UiText.Get("Не удалось прочитать список процессов. Повторим через несколько секунд."), error: true);
+            SendWebState();
         }
         finally
         {
@@ -271,14 +298,15 @@ public partial class MainWindow
         var cutoff = sample.At - processGrowthWindow;
         while (processHistory.Count > 1 && processHistory.ElementAt(1).At <= cutoff)
             processHistory.Dequeue();
-        processHistory.Enqueue(sample);
+        processHistory.Enqueue(new ProcessMemoryHistoryPoint(sample.At,
+            sample.Processes.ToDictionary(entry => entry.Key, entry => entry.Value.Bytes)));
     }
 
     private void RenderMemoryProcesses(ProcessMemorySample latest)
     {
         var age = latest.At - processHistory.Peek().At;
         var baseline = age >= processGrowthWindow && age <= processGrowthWindow + memoryInterval * 2.5
-            ? processHistory.Peek().Processes : null;
+            ? processHistory.Peek().WorkingSets : null;
 
         foreach (var key in memoryRowsByProcess.Keys.Where(key => !latest.Processes.ContainsKey(key)).ToArray())
         {
@@ -295,7 +323,7 @@ public partial class MainWindow
                 memoryRows.Add(row);
             }
 
-            long? growth = baseline is not null && baseline.TryGetValue(process.Key, out var previous) ? process.Bytes - previous.Bytes : null;
+            long? growth = baseline is not null && baseline.TryGetValue(process.Key, out var previous) ? process.Bytes - previous : null;
             row.Update(process, growth);
         }
 
@@ -384,6 +412,7 @@ public partial class MainWindow
             return;
 
         var process = selected.Data;
+        int measurement = ++memoryTrimMeasurement;
         trimmingProcess = true;
         UpdateMemoryProcessAction();
         SetStatus(TrimStatus, UiText.Format($"Сбрасываем рабочий набор {process.Name} (PID {process.Key.Pid})…"));
@@ -393,6 +422,7 @@ public partial class MainWindow
             SetStatus(TrimStatus, before.HasValue && after.HasValue
                 ? UiText.Format($"{process.Name} (PID {process.Key.Pid}) · Рабочий набор: {FormatBytes(before)} → {FormatBytes(after)}.")
                 : UiText.Format($"Рабочий набор {process.Name} (PID {process.Key.Pid}) сброшен. Замер до или после операции недоступен."));
+            _ = MeasureTrimAfterDelayAsync(measurement, TrimStatus, [process], TrimStatus.Text);
         }
         catch (Exception ex) when (IsSystemError(ex))
         {
@@ -402,6 +432,29 @@ public partial class MainWindow
         {
             trimmingProcess = false;
             UpdateMemoryProcessAction();
+        }
+    }
+
+    private async Task MeasureTrimAfterDelayAsync(int measurement, TextBlock status, IReadOnlyList<ProcessMemory> targets, string initial)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(30));
+        if (closing || measurement != memoryTrimMeasurement || status.Text != initial)
+            return;
+        try
+        {
+            var readings = await RunInBackground(ReadProcessMemory);
+            if (closing || measurement != memoryTrimMeasurement || status.Text != initial)
+                return;
+            var values = targets.Select(target => readings.TryGetValue(target.Key, out var reading)
+                ? $"{target.Name} ({target.Key.Pid}) · {FormatBytes((ulong)reading.Bytes)}"
+                : $"{target.Name} ({target.Key.Pid}) · {UiText.Get("Замер недоступен")}");
+            SetStatus(status, initial + Environment.NewLine + UiText.Get("Рабочий набор через 30 секунд:") +
+                Environment.NewLine + string.Join(Environment.NewLine, values));
+        }
+        catch (Exception ex) when (IsSystemError(ex))
+        {
+            if (!closing && measurement == memoryTrimMeasurement && status.Text == initial)
+                SetStatus(status, initial + Environment.NewLine + UiText.Get("Повторный замер рабочего набора недоступен."));
         }
     }
 
@@ -421,10 +474,12 @@ public partial class MainWindow
 
     private async void TrimMemoryQueueClick(object sender, RoutedEventArgs e)
     {
-        if (trimmingProcess || closing || memoryTrimQueue.Count == 0 || !Confirm(UiText.Get("Сброс ОЗУ для выбранных процессов"),
+        if (trimmingProcess || closing || memoryTrimQueue.Count == 0 || !Confirm(UiText.Get("Сброс рабочего набора для выбранных процессов"),
             MemoryTrimQueueText.Text + "\n\n" + UiText.Get("Windows может снова загрузить освобождённые страницы."), UiText.Get("Сбросить очередь")))
             return;
         var targets = memoryTrimQueue.Values.ToArray();
+        int measurement = ++memoryTrimMeasurement;
+        var trimmed = new List<ProcessMemory>();
         trimmingProcess = true;
         UpdateMemoryProcessAction();
         try
@@ -434,11 +489,14 @@ public partial class MainWindow
                 try
                 {
                     var (before, after) = MemoryOptimizer.TrimWorkingSet(process.Key.Pid, process.Key.StartedUtc);
+                    trimmed.Add(process);
                     return $"{process.Name} ({process.Key.Pid}) · {FormatBytes(before)} → {FormatBytes(after)}";
                 }
                 catch (Exception ex) when (IsSystemError(ex)) { return $"{process.Name} ({process.Key.Pid}) · {ex.Message}"; }
             }).ToArray()));
             SetStatus(MemoryTrimQueueStatus, string.Join(Environment.NewLine, measurements));
+            if (trimmed.Count > 0)
+                _ = MeasureTrimAfterDelayAsync(measurement, MemoryTrimQueueStatus, trimmed, MemoryTrimQueueStatus.Text);
             memoryTrimQueue.Clear();
         }
         finally { trimmingProcess = false; if (!closing) UpdateMemoryProcessAction(); }

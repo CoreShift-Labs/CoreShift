@@ -1,6 +1,4 @@
-"use strict";
-
-class BoardScene {
+export class BoardScene {
   constructor(canvas, select) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
