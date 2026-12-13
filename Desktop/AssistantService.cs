@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -64,14 +69,14 @@ internal static class AssistantService
     }
 
     internal static async Task<string> ReplyAsync(IReadOnlyList<Turn> history, string question, Source[] sources,
-        string? device, byte[]? image, CancellationToken token)
+        string? device, ReadOnlyMemory<byte>? image, CancellationToken token)
     {
         using var worker = await ShifterEngine.StartAsync(image is not null, token).ConfigureAwait(false);
         return await RequestReplyAsync(worker.Client, history, question, sources, device, image, token).ConfigureAwait(false);
     }
 
     internal static async Task<string> RequestReplyAsync(HttpClient http, IReadOnlyList<Turn> history, string question,
-        Source[] sources, string? device, byte[]? image, CancellationToken token)
+        Source[] sources, string? device, ReadOnlyMemory<byte>? image, CancellationToken token)
     {
         var notes = string.Join('\n', sources.Select((source, index) => $"[{index + 1}] {source.Title} — {(UiText.IsEnglish ? source.English : source.Russian)}"));
         var instructions = $"""
@@ -105,19 +110,17 @@ internal static class AssistantService
             {device}
             """;
         int turnLength = image is null ? 700 : 300;
-        var recent = history.TakeLast(image is null ? 4 : 2).Select(turn =>
-            new { role = turn.Role, content = (object)turn.Content[..Math.Min(turnLength, turn.Content.Length)] });
-        object prompt = image is null ? question : new object[]
-        {
-            new { type = "text", text = question },
-            new { type = "image_url", image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(image) } }
-        };
-        var messages = recent.Prepend(new { role = "system", content = (object)instructions })
-            .Append(new { role = "user", content = prompt }).ToArray();
-        using var response = await http.PostAsJsonAsync("v1/chat/completions", new
-        {
-            model = ShifterEngine.Model, messages, stream = false, max_tokens = 2000, temperature = 0.25
-        }, token).ConfigureAwait(false);
+        var messages = history.TakeLast(image is null ? 4 : 2)
+            .Select(turn => new Turn(turn.Role, turn.Content[..Math.Min(turnLength, turn.Content.Length)]))
+            .Prepend(new Turn("system", instructions)).ToArray();
+        using HttpContent content = image is { } png
+            ? new ImageRequest(messages, question, png)
+            : JsonContent.Create(new
+            {
+                model = ShifterEngine.Model, messages = messages.Append(new Turn("user", question)),
+                stream = false, max_tokens = 2000, temperature = 0.25
+            });
+        using var response = await http.PostAsync("v1/chat/completions", content, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false),
             cancellationToken: token).ConfigureAwait(false);
@@ -126,5 +129,75 @@ internal static class AssistantService
             throw new InvalidOperationException("The local model returned an empty answer.");
         return Regex.Replace(answer, @"\[(\d+)\]", match =>
             int.TryParse(match.Groups[1].Value, out int index) && index >= 1 && index <= sources.Length ? match.Value : "");
+    }
+
+    private sealed class ImageRequest : HttpContent
+    {
+        private static readonly byte[] Suffix = "\"}}]}]}"u8.ToArray();
+        private readonly byte[] prefix;
+        private readonly ReadOnlyMemory<byte> png;
+
+        internal ImageRequest(Turn[] messages, string question, ReadOnlyMemory<byte> png)
+        {
+            this.png = png;
+            Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            using var text = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(text))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("model", ShifterEngine.Model);
+                writer.WriteBoolean("stream", false);
+                writer.WriteNumber("max_tokens", 2000);
+                writer.WriteNumber("temperature", 0.25);
+                writer.WriteStartArray("messages");
+                foreach (var message in messages)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("role", message.Role);
+                    writer.WriteString("content", message.Content);
+                    writer.WriteEndObject();
+                }
+                writer.WriteStartObject();
+                writer.WriteString("role", "user");
+                writer.WriteStartArray("content");
+                writer.WriteStartObject();
+                writer.WriteString("type", "text");
+                writer.WriteString("text", question);
+                writer.WriteEndObject();
+                writer.WriteStartObject();
+                writer.WriteString("type", "image_url");
+                writer.WriteStartObject("image_url");
+                writer.WritePropertyName("url");
+            }
+            text.Write("\"data:image/png;base64,"u8);
+            prefix = text.ToArray();
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = prefix.Length + Base64.GetMaxEncodedToUtf8Length(png.Length) + Suffix.Length;
+            return true;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken token)
+        {
+            const int blockSize = 12 * 1024; // A multiple of three, so only the final block needs padding.
+            await stream.WriteAsync(prefix, token).ConfigureAwait(false);
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(Base64.GetMaxEncodedToUtf8Length(blockSize));
+            try
+            {
+                for (int offset = 0; offset < png.Length; offset += blockSize)
+                {
+                    int length = Math.Min(blockSize, png.Length - offset);
+                    Base64.EncodeToUtf8(png.Span.Slice(offset, length), buffer, out _, out int written);
+                    await stream.WriteAsync(buffer.AsMemory(0, written), token).ConfigureAwait(false);
+                }
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+            await stream.WriteAsync(Suffix, token).ConfigureAwait(false);
+        }
     }
 }

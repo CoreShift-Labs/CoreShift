@@ -242,6 +242,12 @@ progress::-webkit-progress-value { background: var(--meter-color,var(--accent));
 .tabbar button[aria-selected=true] { color: var(--accent); background: var(--selected); border-color: var(--edge); }
 .node-items { display: grid; align-content: start; gap: var(--space); min-width: 0; }
 .node-items.bounded, .node-scroll.bounded { overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; background: var(--well); gap: 2px; }
+.node-clean-files { min-width: 0; overflow: auto; overflow-anchor: none; border: 1px solid var(--line); border-radius: 8px; background: var(--well); }
+.clean-spacer { position: relative; }
+.clean-window { position: absolute; inset-inline: 0; }
+.node-clean-file { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; height: 32px; padding-inline: 8px; }
+.clean-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clean-size { color: var(--muted); white-space: nowrap; }
 .node-item, .node-choice { min-width: 0; content-visibility: auto; contain-intrinsic-block-size: auto 34px; }
 .node-choice { background: color-mix(in srgb,var(--panel) 83%,transparent); cursor: pointer; border-radius: 6px; padding: 4px 6px; }
 .node-choice:hover { background: var(--hover); }

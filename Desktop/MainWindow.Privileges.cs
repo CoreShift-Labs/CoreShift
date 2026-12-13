@@ -113,9 +113,15 @@ internal static class AdministratorOperation
             throw new InvalidOperationException(UiText.Get("Повышение прав отменено. Изменение не выполнено."), ex);
         }
         using var process = elevated ?? throw new InvalidOperationException(UiText.Get("Не удалось запустить операцию с правами администратора."));
-        using var stop = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(32));
         var receive = ReadReplyAsync(pipe, (uint)process.Id, stop.Token);
-        await process.WaitForExitAsync().ConfigureAwait(false);
+        try { await process.WaitForExitAsync(stop.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            try { await receive.ConfigureAwait(false); }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or JsonException) { Debug.WriteLine(ex); }
+            throw new InvalidOperationException(UiText.Get("Системная операция превысила время ожидания."));
+        }
         stop.CancelAfter(TransferTimeoutMilliseconds);
         Reply? reply;
         try { reply = await receive.ConfigureAwait(false); }

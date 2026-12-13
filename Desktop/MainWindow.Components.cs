@@ -15,6 +15,12 @@ public partial class MainWindow
 
     private ComponentInventory? componentInventory;
     private bool readingComponents;
+    private static readonly TimeSpan GpuIdleDelay = TimeSpan.FromSeconds(30);
+    private readonly object gpuMonitorGate = new();
+    private Computer? gpuMonitor;
+    private Timer? gpuMonitorTimer;
+    private long lastGpuMonitorRead;
+    private bool gpuMonitorDisposed;
 
     private async void RefreshComponentsClick(object sender, RoutedEventArgs e)
     {
@@ -77,33 +83,68 @@ public partial class MainWindow
             network?.Name, network?.Speed, ac, battery, ReadBoardDrives());
     }
 
-    private static (float? Load, float? Temperature) ReadDashboardGpu(string gpuName)
+    private (float? Load, float? Temperature) ReadDashboardGpu(string gpuName)
     {
-        Computer? computer = null;
-        try
+        lock (gpuMonitorGate)
         {
-            computer = new Computer { IsGpuEnabled = true };
-            computer.Open();
-            var hardware = computer.Hardware.FirstOrDefault(item =>
-                item.Name.Contains(gpuName, StringComparison.OrdinalIgnoreCase) || gpuName.Contains(item.Name, StringComparison.OrdinalIgnoreCase));
-            if (hardware is null)
+            if (gpuMonitorDisposed)
                 return (null, null);
+            try
+            {
+                if (gpuMonitor is null)
+                {
+                    gpuMonitor = new Computer { IsGpuEnabled = true };
+                    gpuMonitor.Open();
+                }
+                lastGpuMonitorRead = Stopwatch.GetTimestamp();
+                gpuMonitorTimer ??= new Timer(_ => ReleaseIdleGpuMonitor());
+                gpuMonitorTimer.Change(GpuIdleDelay, Timeout.InfiniteTimeSpan);
+                var hardware = gpuMonitor.Hardware.FirstOrDefault(item =>
+                    item.Name.Contains(gpuName, StringComparison.OrdinalIgnoreCase) || gpuName.Contains(item.Name, StringComparison.OrdinalIgnoreCase));
+                if (hardware is null)
+                    return (null, null);
 
-            hardware.Update();
-            float? load = hardware.Sensors.FirstOrDefault(sensor => sensor.SensorType == SensorType.Load && sensor.Name == "GPU Core")?.Value;
-            float? temperature = hardware.Sensors.FirstOrDefault(sensor =>
-                sensor.SensorType == SensorType.Temperature && sensor.Name == "GPU Core")?.Value;
-            return (load is >= 0 and <= 100 ? load : null, temperature is > 0 and < 150 ? temperature : null);
+                hardware.Update();
+                float? load = hardware.Sensors.FirstOrDefault(sensor => sensor.SensorType == SensorType.Load && sensor.Name == "GPU Core")?.Value;
+                float? temperature = hardware.Sensors.FirstOrDefault(sensor =>
+                    sensor.SensorType == SensorType.Temperature && sensor.Name == "GPU Core")?.Value;
+                return (load is >= 0 and <= 100 ? load : null, temperature is > 0 and < 150 ? temperature : null);
+            }
+            catch (Exception ex) when (IsSystemError(ex) || ex is DllNotFoundException or TypeInitializationException)
+            {
+                Debug.WriteLine(ex);
+                CloseGpuMonitor();
+                return (null, null);
+            }
         }
+    }
+
+    private void ReleaseIdleGpuMonitor()
+    {
+        lock (gpuMonitorGate)
+        {
+            if (gpuMonitor is not null && Stopwatch.GetElapsedTime(lastGpuMonitorRead) >= GpuIdleDelay)
+                CloseGpuMonitor();
+        }
+    }
+
+    private void CloseGpuMonitor()
+    {
+        var monitor = gpuMonitor;
+        gpuMonitor = null;
+        try { monitor?.Close(); }
         catch (Exception ex) when (IsSystemError(ex) || ex is DllNotFoundException or TypeInitializationException)
+        { Debug.WriteLine(ex); }
+    }
+
+    private void DisposeGpuMonitor()
+    {
+        lock (gpuMonitorGate)
         {
-            Debug.WriteLine(ex);
-            return (null, null);
-        }
-        finally
-        {
-            try { computer?.Close(); }
-            catch (Exception ex) when (IsSystemError(ex)) { Debug.WriteLine(ex); }
+            gpuMonitorDisposed = true;
+            gpuMonitorTimer?.Dispose();
+            gpuMonitorTimer = null;
+            CloseGpuMonitor();
         }
     }
 

@@ -15,7 +15,7 @@ namespace CoreShift.Desktop;
 public partial class AssistantWindow : Window
 {
     private readonly List<AssistantService.Turn> history = [];
-    private readonly Func<string> snapshot;
+    private readonly Func<CancellationToken, Task<string>> snapshot;
     private readonly Func<Task<float?>> readGpuTemperature;
     private readonly Func<Task<MemoryKnowledge.Configuration>> readMemory;
     private readonly CancellationTokenSource lifetime = new();
@@ -29,7 +29,7 @@ public partial class AssistantWindow : Window
     private bool closed;
     private int generation;
 
-    internal AssistantWindow(Func<string> snapshot, Func<Task<float?>> readGpuTemperature,
+    internal AssistantWindow(Func<CancellationToken, Task<string>> snapshot, Func<Task<float?>> readGpuTemperature,
         Func<Task<MemoryKnowledge.Configuration>> readMemory)
     {
         this.snapshot = snapshot;
@@ -232,7 +232,7 @@ public partial class AssistantWindow : Window
             }
             else
             {
-                string? device = includeDevice ? snapshot() : null;
+                string? device = includeDevice ? await snapshot(request.Token) : null;
                 answer = await AssistantService.ReplyAsync(history.ToArray(), question, sources, device, attachment?.Png, request.Token);
             }
             if (turnGeneration != generation || closed)

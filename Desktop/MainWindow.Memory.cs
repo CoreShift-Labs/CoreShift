@@ -152,7 +152,7 @@ public partial class MainWindow
         var activeSession = memorySession is { Ended: null } ? memorySession : null;
         try
         {
-            var read = await RunInBackground(ReadMemoryDiagnostics);
+            var read = await RunInBackground(ReadMemoryDiagnostics, updateWeb: false);
             if (closing)
                 return;
 
@@ -195,33 +195,30 @@ public partial class MainWindow
         return new MemoryRead(system, processes);
     }
 
-    private static Dictionary<ProcessMemoryKey, ProcessMemory> ReadProcessMemory()
+    private static Dictionary<ProcessMemoryKey, ProcessMemory> ReadProcessMemory() => ProcessTelemetry.Read(processes =>
     {
         using var current = Process.GetCurrentProcess();
         int session = current.SessionId;
         var samples = new Dictionary<ProcessMemoryKey, ProcessMemory>();
-        foreach (var process in Process.GetProcesses())
+        foreach (var process in processes)
         {
-            using (process)
-            {
-                if (process.Id <= 4)
-                    continue;
+            if (process.Id <= 4)
+                continue;
 
-                try
-                {
-                    var key = new ProcessMemoryKey(process.Id, process.StartTime.ToUniversalTime());
-                    bool canTrim = process.Id != current.Id && process.SessionId == session && session != 0;
-                    samples[key] = new ProcessMemory(key, $"{process.ProcessName}.exe", process.WorkingSet64, canTrim);
-                }
-                catch (Exception ex) when (IsSystemError(ex))
-                {
-                    // A process can exit or refuse access while the snapshot is being collected.
-                }
+            try
+            {
+                var key = new ProcessMemoryKey(process.Id, process.StartTime.ToUniversalTime());
+                bool canTrim = process.Id != current.Id && process.SessionId == session && session != 0;
+                samples[key] = new ProcessMemory(key, $"{process.ProcessName}.exe", process.WorkingSet64, canTrim);
+            }
+            catch (Exception ex) when (IsSystemError(ex))
+            {
+                // A process can exit or refuse access while the snapshot is being collected.
             }
         }
 
         return samples;
-    }
+    });
 
     private void RenderMemoryReading(MemoryPoint? point, DateTimeOffset now)
     {

@@ -71,7 +71,7 @@ public partial class MainWindow
             overviewTimer.Interval = interval;
             ClearOverviewTrends();
         }
-        if (initialized && AppUpdater.IsInstalledCopy())
+        if (initialized && AppUpdater.IsInstalledCopy() && UpdatePublisher.IsConfigured)
             updateTimer.IsEnabled = preferences.CheckUpdatesAutomatically;
 
         if (chooseDefaults)
@@ -127,6 +127,7 @@ public partial class MainWindow
         UpdateBoardView();
         RenderFocusComparison();
         RenderFocusSignal(updateTargets: true);
+        SendWebState(WebParts.All);
     }
 
     private void SetOverviewStatus(bool hasErrors)
@@ -186,7 +187,7 @@ public partial class MainWindow
         if (webReady)
         {
             webSettings ??= new SettingsWindow(this, preferences, projected: true);
-            SendWebState();
+            SendWebState(WebParts.Settings);
             return;
         }
         if (settingsWindow is { } existing)

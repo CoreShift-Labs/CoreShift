@@ -140,6 +140,7 @@ public partial class MainWindow
         SetChanged(BoardSelectionName, string.IsNullOrWhiteSpace(name) ? "—" : name);
         SetChanged(BoardSelectionReading, metric);
         SetChanged(BoardSelectionDetail, detail ?? "");
+        SendWebState(WebParts.Overview);
     }
 
     private (string, string?, string, string?) GraphicsReadings()

@@ -44,7 +44,10 @@ public partial class MainWindow
         {
             overviewButton.Tag = action;
             overviewButton.SetResourceReference(ContentControl.ContentProperty, action);
+            SendWebState(WebParts.Overview);
         }
+        if (ProfilePage.IsVisible)
+            SendWebState();
 
         if (!updateTargets)
             return;

@@ -27,6 +27,13 @@ if (args is ["--cache-preview"])
     return;
 }
 
+if (args is ["--diagnosis-comparison"])
+{
+    QuickDiagnosisComparisonChecks.Run();
+    FrameTimingCsvChecks.Run();
+    return;
+}
+
 if (args is ["--assistant"])
 {
     CheckAssistantGpuOverclock();
@@ -71,6 +78,7 @@ CheckAssistantGpuOverclock();
 CheckMemoryKnowledge();
 FrameTimingCsvChecks.Run();
 GamePowerRecoveryChecks.Run();
+QuickDiagnosisComparisonChecks.Run();
 
 static void CheckAssistantGpuOverclock()
 {
@@ -599,9 +607,12 @@ static void CheckPagefileIncrease()
     target = PagefileIncrease.SelectTarget(manual, windowsDrive, active);
     Require(!target.Automatic && target.Maximum == 16384 && target.Position == 1 &&
         target.OtherEntries.SequenceEqual([manual[0]]), "The system volume is preferred and other manual entries must be preserved.");
-    var state = new PagefileIncrease.State(target, false, 4097, 8192, 16384, 12288, 0, null);
-    Require(state.Accepts(8192, 16384) && !state.Accepts(4096, 16384) && !state.Accepts(8192, 12288) &&
-        !state.Accepts(12289, 16384), "The new initial size must fit and increase, while the old maximum is preserved.");
+    var state = new PagefileIncrease.State(target, false, 4097, 8192, 12288, 12288, 0, null);
+    Require(state.Accepts(8192, 12288) && !state.Accepts(4096, 12288) && !state.Accepts(8192, 16384) &&
+        !state.Accepts(12289, 12288), "Both sizes must fit the free-space limit even if the old maximum was higher.");
+    Require(PagefileIncrease.CapacityWithReserve(3UL * 1024 * 1024 * 1024, 4096) == 5120 &&
+        PagefileIncrease.CapacityWithReserve(1024UL * 1024 * 1024, 4096) == 4096,
+        "The suggested growth must reserve 2 GiB and allow no growth when below the reserve.");
 
     string path = $@"SOFTWARE\CoreShift.PagefileChecks.{Guid.NewGuid():N}";
     try
@@ -631,6 +642,22 @@ static void CheckPagefileIncrease()
         Require(PagefileIncrease.UpdateConfiguration(settings, backups, null, manual) &&
             PagefileIncrease.UpdateConfiguration(settings, backups, manual, null) && settings.GetValue(setting) is null,
             "Restore must remove a value that was originally absent.");
+        settings.SetValue(setting, manual, RegistryValueKind.MultiString);
+        foreach (object corrupted in new object[] { 1, """{"Applied":["C:\\pagefile.sys 2048 16384"]}""",
+            """{"Original":[null],"Applied":["C:\\pagefile.sys 2048 16384"]}""" })
+        {
+            backups.SetValue("pagefile-increase", corrupted);
+            try
+            {
+                PagefileIncrease.UpdateConfiguration(settings, backups, manual, null);
+                throw new Exception("Restore accepted a corrupted page file backup.");
+            }
+            catch (InvalidDataException)
+            {
+                Require(((string[])settings.GetValue(setting)!).SequenceEqual(manual) && backups.GetValue("pagefile-increase") is not null,
+                    "A corrupted backup must leave both the live settings and the backup intact.");
+            }
+        }
         Console.WriteLine("PASS pagefile sizing, conflicts and restore");
     }
     finally { Registry.CurrentUser.DeleteSubKeyTree(path, throwOnMissingSubKey: false); }

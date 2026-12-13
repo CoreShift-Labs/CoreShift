@@ -2,10 +2,15 @@
 param(
     [string] $DotNet = 'dotnet',
     [string] $InnoCompiler,
-    [ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$')]
+    [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')]
     [string] $Version,
     [string[]] $PackageSource,
-    [switch] $WithoutShifter
+    [switch] $WithoutShifter,
+    [string] $OutputDirectory,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string] $CodeSigningThumbprint,
+    [string] $SignTool,
+    [uri] $TimestampServer = 'http://timestamp.digicert.com'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,10 +37,28 @@ if (-not $InnoCompiler) {
     }
 }
 $innoExe = (Resolve-Path -LiteralPath $InnoCompiler).Path
+$publisher = $null
+if ($CodeSigningThumbprint) {
+    if (-not $SignTool) { $SignTool = 'signtool.exe' }
+    $signToolExe = (Get-Command -Name $SignTool -CommandType Application).Source
+    $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$CodeSigningThumbprint"
+    if (-not $certificate.HasPrivateKey) { throw 'The code signing certificate has no accessible private key.' }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $publisher = [BitConverter]::ToString($sha.ComputeHash($certificate.RawData)).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
+function Sign-ReleaseFile([string] $File) {
+    & $signToolExe sign /q /s My /sha1 $CodeSigningThumbprint /fd SHA256 /tr $TimestampServer.AbsoluteUri /td SHA256 $File
+    if ($LASTEXITCODE -ne 0) { throw "Could not sign and timestamp '$File'." }
+    & $signToolExe verify /q /pa /tw $File
+    if ($LASTEXITCODE -ne 0) { throw "Could not verify the timestamped signature of '$File'." }
+}
 
 $stagingRoot = (New-Item -ItemType Directory -Path (Join-Path $repoRoot 'obj\installer') -Force).FullName
 $workDir = (New-Item -ItemType Directory -Path (Join-Path $stagingRoot ([guid]::NewGuid().ToString('N')))).FullName
-$outputDir = Join-Path $repoRoot 'dist'
+$outputDir = if ($OutputDirectory) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory) }
+    else { Join-Path $repoRoot 'dist' }
 $installerName = "CoreShift-Setup-$Version-x64.exe"
 $publishDir = Join-Path $workDir 'publish'
 
@@ -55,11 +78,14 @@ try {
     foreach ($source in $sources) {
         $publishArgs += @('--source', $source)
     }
+    if ($publisher) { $publishArgs += "-p:UpdatePublisherSha256=$publisher" }
     & $dotNetExe @publishArgs
     if ($LASTEXITCODE -ne 0) {
         throw ".NET publish exited with code $LASTEXITCODE."
     }
 
+    $application = Join-Path $publishDir 'CoreShift.Desktop.exe'
+    if ($publisher) { Sign-ReleaseFile $application }
     $innoArgs = @('/Qp', "/O$workDir", "/DAppVersion=$Version", "/DPublishDir=$publishDir")
     if (-not $WithoutShifter) {
         $shifterDir = Join-Path $workDir 'shifter'
@@ -71,9 +97,17 @@ try {
         throw "Inno Setup exited with code $LASTEXITCODE."
     }
 
+    $builtInstaller = Join-Path $workDir $installerName
+    $trust = @{}
+    if ($publisher) {
+        Sign-ReleaseFile $builtInstaller
+        $trust.PublisherSha256 = $publisher
+    }
+    $verification = & (Join-Path $PSScriptRoot 'Test-Installer.ps1') -Path $builtInstaller -Tag $Version -Application $application @trust
     New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
     $installerPath = Join-Path $outputDir $installerName
-    Move-Item -LiteralPath (Join-Path $workDir $installerName) -Destination $installerPath -Force
+    Move-Item -LiteralPath $builtInstaller -Destination $installerPath -Force
+    Write-Host "SHA-256: $($verification.SHA256)"
     Get-Item -LiteralPath $installerPath
 } finally {
     Pop-Location

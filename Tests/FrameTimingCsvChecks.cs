@@ -14,6 +14,29 @@ internal static class FrameTimingCsvChecks
 
         var modern = Parse("Application\tFrameTime\nexample.exe\t16.5\nexample.exe\t17.5\n");
         Require(Near(modern.P95Milliseconds, 17.45), "Modern FrameTime format was not parsed correctly.");
+        var old = Parse("Application,MsBetweenPresents\nexample.exe,16\nexample.exe,16\n");
+        var dual = Parse("Application,FrameTime,MsBetweenPresents\nexample.exe,14,16\nexample.exe,14,16\n");
+        var matched = FrameTimingCsv.Match(old, dual);
+        Require(matched.Issue == FrameComparisonIssue.None && Near(matched.Before.AverageFps, 62.5) &&
+            Near(matched.After.AverageFps, 62.5) && Near(matched.After.P95Milliseconds, 16),
+            "Mixed CSV formats must compare the same timing definition.");
+        matched = FrameTimingCsv.Match(modern, dual);
+        Require(matched.Issue == FrameComparisonIssue.None && matched.After.Metric == FrameTimingMetric.FrameTime &&
+            Near(matched.After.P95Milliseconds, 14), "Match must find a shared alternative metric.");
+        Require(FrameTimingCsv.Match(old, modern).Issue == FrameComparisonIssue.Metric, "Unshared metrics cannot be compared.");
+        Require(FrameTimingCsv.Match(old with { Metric = FrameTimingMetric.Unknown }, old).Issue == FrameComparisonIssue.Metric,
+            "Old stored summaries without provenance cannot be compared numerically.");
+        Require(FrameTimingCsv.Match(old, dual with { Application = "different.exe" }).Issue == FrameComparisonIssue.Application,
+            "Different applications cannot be compared.");
+        Require(FrameTimingCsv.Match(old with { DurationSeconds = 60 }, dual).Issue == FrameComparisonIssue.Duration,
+            "Substantially different lengths cannot be compared.");
+        string sample = "Application,MsBetweenPresents\n";
+        var spiky = Parse(sample + string.Concat(Enumerable.Repeat("example.exe,15\n", 90)
+            .Concat(Enumerable.Repeat("example.exe,25\n", 10))));
+        var smooth = Parse(sample + string.Concat(Enumerable.Repeat("example.exe,16\n", 100)));
+        Require(Near(spiky.AverageFps, smooth.AverageFps) && Near(spiky.P95Milliseconds, 25) &&
+            Near(smooth.P95Milliseconds, 16), "Equal average FPS must not hide different frame-time P95.");
+        Console.WriteLine("PASS shared CSV metrics and comparability");
 
         Reject("FPS\n25\n55\n");
         Reject("FrameTimeMs\n10\nNaN\n");

@@ -178,7 +178,7 @@ public partial class MainWindow : Window
         UpdateOverviewPolling();
         UpdateMemoryPolling();
         OfferInterruptedPowerPlanRecovery();
-        if (AppUpdater.IsInstalledCopy() && preferences.CheckUpdatesAutomatically)
+        if (AppUpdater.IsInstalledCopy() && UpdatePublisher.IsConfigured && preferences.CheckUpdatesAutomatically)
         {
             updateTimer.Start();
             await CheckForUpdatesAsync();
@@ -187,6 +187,8 @@ public partial class MainWindow : Window
 
     internal async Task<string> CheckForUpdatesAsync()
     {
+        if (!UpdatePublisher.IsConfigured)
+            return "В этой сборке не задан сертификат издателя для проверки обновлений.";
         if (checkingUpdate || installingUpdate || closing)
             return "Проверка обновлений занята.";
 
@@ -200,6 +202,7 @@ public partial class MainWindow : Window
             {
                 availableUpdate = update;
                 UpdateBanner.Visibility = VisibleWhen(update is not null);
+                SendWebState(WebParts.Banner);
                 if (update is not null)
                     SetStatus(UpdateStatus, UiText.Format($"Версия {update.Version}"));
             }
@@ -263,6 +266,9 @@ public partial class MainWindow : Window
         PackagesPage.Visibility = VisibleWhen(ReferenceEquals(sender, PackagesNav));
         ProfilePage.Visibility = VisibleWhen(ReferenceEquals(sender, ProfileNav));
         SnapshotsPage.Visibility = VisibleWhen(ReferenceEquals(sender, SnapshotsNav));
+        if (ReferenceEquals(sender, CleanNav))
+            webCleanStart = 0;
+        SendWebState();
         PageScroll.ScrollToTop();
         if (!webReady)
             UiMotion.Enter(PageContent);
@@ -333,7 +339,7 @@ public partial class MainWindow : Window
             bool showPagefiles = OverviewDetails.IsExpanded;
             bool readStorage = lastDiskRead == 0 || Stopwatch.GetElapsedTime(lastDiskRead) >= TimeSpan.FromSeconds(5);
             var cachedDrive = lastOverview?.Drive;
-            var overview = await RunInBackground(() => ReadOverview(showPagefiles, readStorage, cachedDrive));
+            var overview = await RunInBackground(() => ReadOverview(showPagefiles, readStorage, cachedDrive), updateWeb: false);
             if (closing || !overviewTimer.IsEnabled)
                 return;
 
@@ -344,6 +350,7 @@ public partial class MainWindow : Window
             SetOverviewTelemetry(overview);
             SetOverviewStatus(overview.HasErrors);
             lastOverview = overview;
+            SendWebState(WebParts.Overview | (showPagefiles ? WebParts.Body : WebParts.None));
             if (readStorage && overview.Drive is not null)
                 lastDiskRead = Stopwatch.GetTimestamp();
             if (boardSelection == BoardPart.Graphics)
@@ -589,6 +596,8 @@ public partial class MainWindow : Window
     private void ClearScan()
     {
         lastScan = null;
+        webCleanStart = 0;
+        webCleanRevision++;
         DeleteButton.IsEnabled = false;
         CleanItems.ItemsSource = null;
         CleanItems.Visibility = Visibility.Collapsed;
@@ -770,37 +779,34 @@ public partial class MainWindow : Window
         }
     }
 
-    private static ProfileApplicationRow[] ReadProfileApplications()
+    private static ProfileApplicationRow[] ReadProfileApplications() => ProcessTelemetry.Read(processes =>
     {
         var applications = new List<ProfileApplicationRow>();
         using var current = Process.GetCurrentProcess();
         int sessionId = current.SessionId;
-        foreach (var process in Process.GetProcesses())
+        foreach (var process in processes)
         {
-            using (process)
+            try
             {
-                try
-                {
-                    if (process.Id <= 4 || process.Id == Environment.ProcessId || process.SessionId != sessionId)
-                        continue;
+                if (process.Id <= 4 || process.Id == Environment.ProcessId || process.SessionId != sessionId)
+                    continue;
 
-                    string name = process.ProcessName;
-                    string title = process.MainWindowTitle.Trim();
-                    var identity = new ContextProfileManager.SelectedProcess(process.Id, process.StartTime.ToUniversalTime());
-                    string label = $"{name}.exe · PID {identity.Id}";
-                    if (title.Length > 0)
-                        label += $" — {title}";
-                    applications.Add(new ProfileApplicationRow(name, identity, label));
-                }
-                catch (Exception ex) when (IsSystemError(ex))
-                {
-                    // A process can exit or become inaccessible while the list is being read.
-                }
+                string name = process.ProcessName;
+                string title = process.MainWindowTitle.Trim();
+                var identity = new ContextProfileManager.SelectedProcess(process.Id, process.StartTime.ToUniversalTime());
+                string label = $"{name}.exe · PID {identity.Id}";
+                if (title.Length > 0)
+                    label += $" — {title}";
+                applications.Add(new ProfileApplicationRow(name, identity, label));
+            }
+            catch (Exception ex) when (IsSystemError(ex))
+            {
+                // A process can exit or become inaccessible while the list is being read.
             }
         }
 
         return applications.OrderBy(app => app.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
-    }
+    });
 
     private void ProfileApplicationChanged(object sender, RoutedEventArgs e) => UpdateProfileControls();
     private void ProfileProcessFilterChanged(object sender, TextChangedEventArgs e) => profileApplicationView?.Refresh();
@@ -915,13 +921,20 @@ public partial class MainWindow : Window
     }
 
 
-    private Task<T> RunInBackground<T>(Func<T> work) => TrackOperation(Task.Run(work));
+    private Task<T> RunInBackground<T>(Func<T> work, bool updateWeb = true) => TrackOperation(Task.Run(work), updateWeb);
 
-    private async Task<T> TrackOperation<T>(Task<T> task)
+    private async Task<T> TrackOperation<T>(Task<T> task, bool updateWeb = true)
     {
         pendingOperations.Add(task);
+        if (updateWeb)
+            SendWebState();
         try { return await task; }
-        finally { pendingOperations.Remove(task); }
+        finally
+        {
+            pendingOperations.Remove(task);
+            if (updateWeb)
+                SendWebState();
+        }
     }
 
     private void OnClosing(object? sender, CancelEventArgs e)
@@ -1025,6 +1038,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         DisposeWebInterface();
+        DisposeGpuMonitor();
         CloseFocusLiveWindow();
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= WindowsPreferenceChanged;
         overviewTimer.Stop();
@@ -1073,6 +1087,10 @@ public partial class MainWindow : Window
     {
         element.Text = UiText.Get(message);
         element.SetResourceReference(TextBlock.ForegroundProperty, error ? "Warning" : "Muted");
+        if (ReferenceEquals(element, UpdateStatus))
+            SendWebState(WebParts.Banner);
+        else if (element.IsVisible)
+            SendWebState();
     }
 
     private static bool IsSystemError(Exception ex) => ex is ArgumentException or InvalidOperationException

@@ -1020,7 +1020,7 @@
                             <TabItem Header="{DynamicResource 'UI:Разрешения приложений'}">
                                 <ItemsControl x:Name="AppPrivacyItems" ItemTemplate="{StaticResource WindowsTweakCard}" />
                             </TabItem>
-                            <TabItem Header="{DynamicResource 'UI:Защита Windows'}">
+                            <TabItem Header="{DynamicResource 'UI:Защита Windows (экспертно)'}">
                                 <StackPanel>
                                     <TextBlock x:Name="WindowsProtectionStatus" Style="{StaticResource SecondaryText}" Height="36"
                                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
@@ -1373,6 +1373,8 @@
                             </Grid.ColumnDefinitions>
                         <Border Style="{StaticResource Card}" VerticalAlignment="Top">
                             <StackPanel>
+                                <Button x:Name="DiagnosisComparisonButton" Content="{DynamicResource 'UI:Сравнить минутные замеры'}"
+                                        Click="OpenDiagnosisComparisonClick" HorizontalAlignment="Left" Margin="0,0,0,12" />
                                 <TextBlock Style="{StaticResource SectionTitle}" Text="{DynamicResource 'UI:Два замера'}" />
                                 <Label Content="{DynamicResource 'UI:Название сеанса (необязательно)'}" Target="{Binding ElementName=SnapshotName}"
                                        Foreground="{DynamicResource Muted}" Padding="0,0,0,6" Margin="0,10,0,0" />
@@ -1433,17 +1435,20 @@
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                                 <TextBlock x:Name="SnapshotProcessHeading" Style="{StaticResource SectionTitle}"
-                                           Text="{DynamicResource 'UI:Изменения по приложениям'}" Margin="0,14,0,6" Visibility="Collapsed" />
+                                           Text="{DynamicResource 'UI:Изменение рабочих наборов приложений'}" Margin="0,14,0,6" Visibility="Collapsed" />
                                 <ItemsControl x:Name="SnapshotProcessRows">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,6">
                                                 <DockPanel>
-                                                    <Button DockPanel.Dock="Right" Content="{DynamicResource 'UI:Найти в процессах'}" Tag="{Binding Label}"
+                                                    <Button DockPanel.Dock="Right" Content="{DynamicResource 'UI:Найти в процессах'}" Tag="{Binding ProcessName}"
                                                             Click="FindSnapshotProcessClick" Padding="9,4" MinHeight="27" Margin="12,0,0,0" />
                                                     <TextBlock DockPanel.Dock="Right" Text="{Binding Difference}" Margin="12,0,0,0"
                                                                Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}" VerticalAlignment="Center" />
+                                                    <StackPanel VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}" />
+                                                        <TextBlock Text="{Binding Values}" Style="{StaticResource SecondaryText}" />
+                                                    </StackPanel>
                                                 </DockPanel>
                                             </Border>
                                         </DataTemplate>

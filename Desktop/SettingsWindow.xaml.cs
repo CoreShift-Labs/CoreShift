@@ -71,8 +71,13 @@ public partial class SettingsWindow : Window
         TrayToggle.IsChecked = preferences.CloseToTray;
         MinimizedToggle.IsChecked = preferences.StartMinimized;
         AutoUpdateToggle.IsChecked = preferences.CheckUpdatesAutomatically;
-        CheckUpdateButton.IsEnabled = AppUpdater.IsInstalledCopy();
-        UpdateAvailability.Visibility = AppUpdater.IsInstalledCopy() ? Visibility.Collapsed : Visibility.Visible;
+        bool installed = AppUpdater.IsInstalledCopy();
+        bool canUpdate = installed && UpdatePublisher.IsConfigured;
+        CheckUpdateButton.IsEnabled = canUpdate;
+        UpdateAvailability.Visibility = canUpdate ? Visibility.Collapsed : Visibility.Visible;
+        UpdateAvailability.SetResourceReference(TextBlock.TextProperty, installed
+            ? "UI:В этой сборке не задан сертификат издателя для проверки обновлений."
+            : "UI:Проверка доступна в установленной версии CoreShift.");
         DurationPicker.SelectedIndex = Array.IndexOf(PhaseSeconds, preferences.FocusPhaseSeconds);
         ReportLimitPicker.SelectedIndex = Array.IndexOf(ReportLimits, preferences.FocusReportLimit);
         FocusCompareToggle.IsChecked = preferences.CompareFocusByDefault;
@@ -285,6 +290,7 @@ public partial class SettingsWindow : Window
         Status.Text = message;
         Status.SetResourceReference(TextBlock.ForegroundProperty, error ? "Warning" : "Muted");
         Status.Visibility = Visibility.Visible;
+        workspace.RefreshWebSettings();
     }
 
     private void CloseClick(object sender, RoutedEventArgs e) => Close();

@@ -26,8 +26,8 @@ public partial class MainWindow
             return null;
 
         string? name = dashboardGraphics?.Name ?? await RunInBackground(() =>
-            ReadGraphicsInfo().OrderByDescending(adapter => adapter.VideoMemory).FirstOrDefault()?.Name);
-        return name is null ? null : await RunInBackground(() => ReadDashboardGpu(name).Temperature);
+            ReadGraphicsInfo().OrderByDescending(adapter => adapter.VideoMemory).FirstOrDefault()?.Name, updateWeb: false);
+        return name is null ? null : await RunInBackground(() => ReadDashboardGpu(name).Temperature, updateWeb: false);
     }
 
     private Task<MemoryKnowledge.Configuration> ReadAssistantMemoryAsync()
@@ -41,23 +41,38 @@ public partial class MainWindow
             var modules = ReadMemoryModules().Select(module => new MemoryKnowledge.Module(
                 module.Slot, module.PartNumber, module.Type, module.ConfiguredSpeed)).ToArray();
             return new MemoryKnowledge.Configuration(board?.Manufacturer, board?.Model, cpu, modules);
-        });
+        }, updateWeb: false);
     }
 
-    private string AssistantSnapshot()
+    private Task<string> AssistantSnapshot(CancellationToken token)
     {
-        var hardware = componentInventory;
-        var memory = lastOverview?.Memory;
-        return string.Join("\n", new[]
+        var cachedHardware = componentInventory;
+        string? cachedGpu = dashboardGraphics?.Name;
+        return RunInBackground(() =>
         {
-            $"Windows: {hardware?.Windows ?? Environment.OSVersion.ToString()}",
-            $"CPU: {hardware?.Cpu}, cores: {hardware?.Cores}, threads: {hardware?.Threads}",
-            $"GPU: {dashboardGraphics?.Name}",
-            $"RAM total: {(memory is { } sample ? FormatBytes(sample.TotalBytes) : "—")}",
-            $"RAM available: {(memory is { } current ? FormatBytes(current.AvailableBytes) : "—")}",
-            $"Commit headroom: {FormatBytes(lastOverview?.Commit?.AvailableBytes)}",
-            $"Windows volume: {lastOverview?.Drive?.Name}, free: {SystemDiskFreeText.Text}",
-            $"Physical drives: {string.Join("; ", hardware?.Drives.Select(drive => $"{drive.Name}, {drive.Capacity}, {drive.Volumes}") ?? [])}"
-        });
+            token.ThrowIfCancellationRequested();
+            var hardware = cachedHardware;
+            string? gpu = cachedGpu;
+            try { hardware ??= ReadComponentInventory(); }
+            catch (Exception ex) when (IsSystemError(ex) || ex is System.Net.NetworkInformation.NetworkInformationException)
+            { System.Diagnostics.Debug.WriteLine(ex); }
+            try { gpu ??= ReadGraphicsInfo().OrderByDescending(adapter => adapter.VideoMemory).FirstOrDefault()?.Name; }
+            catch (Exception ex) when (IsSystemError(ex)) { System.Diagnostics.Debug.WriteLine(ex); }
+            token.ThrowIfCancellationRequested();
+
+            var current = ReadOverview(showPagefiles: false, readStorage: true, cachedDrive: null);
+            return string.Join("\n", new[]
+            {
+                FormattableString.Invariant($"Sampled at: {DateTimeOffset.UtcNow:O}"),
+                $"Windows: {hardware?.Windows ?? Environment.OSVersion.ToString()}",
+                $"CPU: {hardware?.Cpu}, cores: {hardware?.Cores}, threads: {hardware?.Threads}",
+                $"GPU: {gpu}",
+                $"RAM total: {FormatBytes(current.Memory?.TotalBytes)}",
+                $"RAM available: {FormatBytes(current.Memory?.AvailableBytes)}",
+                $"Commit headroom: {FormatBytes(current.Commit?.AvailableBytes)}",
+                $"Windows volume: {current.Drive?.Name}, free: {FormatBytes(current.Drive?.FreeBytes)}",
+                $"Physical drives: {string.Join("; ", hardware?.Drives.Select(drive => $"{drive.Name}, {drive.Capacity}, {drive.Volumes}") ?? [])}"
+            });
+        }, updateWeb: false);
     }
 }

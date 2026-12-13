@@ -52,10 +52,11 @@ internal sealed class ShifterEngine : IDisposable
         };
         foreach (string variable in startInfo.Environment.Keys.Where(key => key.StartsWith("LLAMA_ARG_", StringComparison.OrdinalIgnoreCase)).ToArray())
             startInfo.Environment.Remove(variable);
+        startInfo.Environment["LLAMA_API_KEY"] = key;
 
         string threads = Math.Clamp(Environment.ProcessorCount / 2, 1, 8).ToString(CultureInfo.InvariantCulture);
         foreach (string argument in new[] { "--model", Path.Combine(AssetsDirectory, "model.gguf"), "--alias", Model,
-                     "--host", "127.0.0.1", "--port", port.ToString(CultureInfo.InvariantCulture), "--api-key", key,
+                     "--host", "127.0.0.1", "--port", port.ToString(CultureInfo.InvariantCulture),
                      "--ctx-size", "4096", "--threads", threads, "--threads-batch", threads, "--parallel", "1",
                      "--n-gpu-layers", "0", "--no-webui", "--no-warmup", "--no-context-shift", "--log-disable" })
             startInfo.ArgumentList.Add(argument);
