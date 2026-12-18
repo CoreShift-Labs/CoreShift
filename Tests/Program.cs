@@ -67,6 +67,9 @@ CheckWindowsReports();
 CheckFontCache();
 CheckTweakRestore();
 CheckPagefileIncrease();
+CheckLoadTimeline();
+CheckFocusSelection();
+Console.WriteLine("PASS overview timeline, missing data, thresholds and saved application selection");
 CheckPagefileAdvice();
 CheckContextProfile();
 CheckContextProfileStopsOnSelectedExit();
@@ -501,6 +504,19 @@ static void CheckTweakRestore()
         using var testHive = Registry.CurrentUser.CreateSubKey(path);
         var tweak = new WindowsTweak("test", "", "", "", RegistryHive.CurrentUser, "Policy", "Setting", 0);
         using var policy = testHive.CreateSubKey(tweak.Key);
+        foreach (string id in new[] { "windows-uac", "explorer-smartscreen" })
+        {
+            var protection = tweak with { Id = id, Configurable = true, MinimumValue = 0, MaximumValue = 1 };
+            try
+            {
+                TweaksEngine.Change(testHive, protection, "Backups", restore: false);
+                throw new Exception("Protection must not be disabled by a tweak.");
+            }
+            catch (InvalidOperationException)
+            {
+                Require(policy.GetValue(tweak.ValueName) is null, "Protection value changed.");
+            }
+        }
 
         Require(TweaksEngine.Change(testHive, tweak, "Backups", restore: false), "Could not apply to an absent value.");
         Require(!TweaksEngine.Change(testHive, tweak, "Backups", restore: false), "Repeated apply should keep the original backup.");
@@ -591,6 +607,41 @@ static void CheckTweakRestore()
     }
 }
 
+static void CheckFocusSelection()
+{
+    string first = FocusSelection.Key(@"D:\Games\play.exe")!;
+    string second = FocusSelection.Key(@"C:\Games\play.exe")!;
+    Require(first == FocusSelection.Key(@"d:\games\PLAY.exe") && first != second &&
+        FocusSelection.Key(null) is null, "A focus group must distinguish paths, not filename case.");
+    Require(FocusSelection.Match([first], [(106, second), (123, first), (127, null)]).SetEquals([123]) &&
+        FocusSelection.Match([first], [(123, first), (127, first)]).Count == 0 &&
+        FocusSelection.Match([first], [(123, second)]).Count == 0, "Skip ambiguous or replaced targets.");
+}
+
+static void CheckLoadTimeline()
+{
+    var chart = new LoadTimeline();
+    var ram = new PhysicalMemory(100, 45);
+    var commit = new MemoryCommit(60, 70, 100);
+    OverviewSignal Signal() => chart.Assess(ram, commit, 50, 100);
+    chart.Add(0, null, ram);
+    chart.Add(5000, 100, ram);
+    Require(Signal() == OverviewSignal.Waiting, "A CPU spike cannot trigger a recommendation.");
+    chart.Add(9000, 100, ram);
+    chart.Add(10000, 0, ram);
+    Require(chart.RecentCpu == 90 && Signal() == OverviewSignal.Cpu, "CPU intervals must use elapsed time.");
+    Require(chart.Assess(ram, commit, 10, 100) == OverviewSignal.Storage &&
+        chart.Assess(new(100, 10), commit, 10, 100) == OverviewSignal.Ram &&
+        chart.Assess(ram, new(95, 99, 100), 10, 100) == OverviewSignal.Commit, "Low reserves must be distinguished.");
+    chart.Add(30000, 100, ram);
+    Require(chart.Samples.Single().Cpu is null && Signal() == OverviewSignal.Waiting, "Drop stale history after sleep.");
+    for (int i = 31; i <= 100; ++i) chart.Add(i * 1000, 20, ram);
+    Require(chart.Samples.Count() == 61 && Signal() == OverviewSignal.Quiet &&
+        chart.Assess(null, commit, 50, 100) == OverviewSignal.Incomplete, "Require data for an all-clear.");
+    chart.Add(101000, null, null);
+    Require(chart.RecentCpu is null && Signal() == OverviewSignal.Incomplete, "An unavailable sample cannot stand in for zero.");
+}
+
 static void CheckPagefileIncrease()
 {
     const string windowsDrive = @"C:\";
@@ -608,8 +659,11 @@ static void CheckPagefileIncrease()
     Require(!target.Automatic && target.Maximum == 16384 && target.Position == 1 &&
         target.OtherEntries.SequenceEqual([manual[0]]), "The system volume is preferred and other manual entries must be preserved.");
     var state = new PagefileIncrease.State(target, false, 4097, 8192, 12288, 12288, 0, null);
-    Require(state.Accepts(8192, 12288) && !state.Accepts(4096, 12288) && !state.Accepts(8192, 16384) &&
-        !state.Accepts(12289, 12288), "Both sizes must fit the free-space limit even if the old maximum was higher.");
+    Require(!state.Accepts(8192, 12288) && !state.Accepts(8192, 16384),
+        "An increase must not lower a manual maximum to fit the reserve.");
+    state = state with { Capacity = 18000 };
+    Require(state.Accepts(8192, 16384) && !state.Accepts(4096, 16384) && !state.Accepts(8192, 18001) &&
+        !state.Accepts(17000, 16384), "Respect the bounds for both sizes.");
     Require(PagefileIncrease.CapacityWithReserve(3UL * 1024 * 1024 * 1024, 4096) == 5120 &&
         PagefileIncrease.CapacityWithReserve(1024UL * 1024 * 1024, 4096) == 4096,
         "The suggested growth must reserve 2 GiB and allow no growth when below the reserve.");

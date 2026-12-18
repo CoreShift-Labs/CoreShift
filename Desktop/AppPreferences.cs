@@ -16,8 +16,8 @@ internal sealed record AppPreferences(AppTheme Theme = AppTheme.Dark, AppAccent 
     AppLanguage Language = AppLanguage.Russian)
 {
     public AppDensity Density { get; init; } = AppDensity.Comfortable;
-    public AppBackground Background { get; init; } = AppBackground.Circuit;
-    public bool UseNativeInterface { get; init; }
+    public AppBackground Background { get; init; } = AppBackground.Plain;
+    public bool UseNativeInterface { get; init; } = true;
     public WorkspacePage StartPage { get; init; } = WorkspacePage.Overview;
     public WorkspacePage LastPage { get; init; } = WorkspacePage.Overview;
     public bool RestoreLastPage { get; init; }
@@ -27,11 +27,11 @@ internal sealed record AppPreferences(AppTheme Theme = AppTheme.Dark, AppAccent 
     public bool ShowHardwareArtwork { get; init; } = true;
     public bool OpenBoardIn3D { get; init; }
     public bool AnimateTransitions { get; init; } = true;
-    public bool HoverEffects { get; init; } = true;
+    public bool HoverEffects { get; init; }
     public bool ReduceEffectsOnBattery { get; init; } = true;
     public bool TaskSounds { get; init; }
     public bool ShowHardwareSensors { get; init; } = true;
-    public int OverviewInterval { get; init; } = 1;
+    public int OverviewInterval { get; init; } = 2;
     public bool CompareFocusByDefault { get; init; } = true;
     public bool UsePowerPlanByDefault { get; init; }
     public int FocusPhaseSeconds { get; init; } = 20;
@@ -88,7 +88,7 @@ internal sealed record AppPreferences(AppTheme Theme = AppTheme.Dark, AppAccent 
         Accent = Enum.IsDefined(Accent) ? Accent : AppAccent.Mint,
         Language = Enum.IsDefined(Language) ? Language : AppLanguage.Russian,
         Density = Enum.IsDefined(Density) ? Density : AppDensity.Comfortable,
-        Background = Enum.IsDefined(Background) ? Background : AppBackground.Circuit,
+        Background = Enum.IsDefined(Background) ? Background : AppBackground.Plain,
         StartPage = Enum.IsDefined(StartPage) ? StartPage : WorkspacePage.Overview,
         LastPage = Enum.IsDefined(LastPage) ? LastPage : WorkspacePage.Overview,
         OverviewInterval = OverviewInterval is 1 or 2 or 5 ? OverviewInterval : 1,

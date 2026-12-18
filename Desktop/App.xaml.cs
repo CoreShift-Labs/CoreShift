@@ -56,7 +56,7 @@ public partial class App : Application
         }
 
         var window = new MainWindow();
-        if (!window.PreferNativeInterface && !e.Args.Contains("--native-ui", StringComparer.Ordinal))
+        if ((!window.PreferNativeInterface || e.Args.Contains("--web-ui", StringComparer.Ordinal)) && !e.Args.Contains("--native-ui", StringComparer.Ordinal))
             window.EnableWebInterface();
         MainWindow = window;
         showRegistration = ThreadPool.RegisterWaitForSingleObject(showWindow, (_, _) =>

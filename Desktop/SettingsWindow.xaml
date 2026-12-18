@@ -105,7 +105,7 @@
             </StackPanel></Border>
             <Border Style="{StaticResource Card}"><StackPanel>
               <TextBlock Style="{StaticResource SectionTitle}" Text="{DynamicResource 'UI:Фон CoreShift'}" />
-              <TextBlock Style="{StaticResource SecondaryText}" Text="{DynamicResource 'UI:Статичный фон для интерфейса WebView2.'}" Margin="0,6,0,8" />
+              <TextBlock Style="{StaticResource SecondaryText}" Text="{DynamicResource 'UI:Фон рабочей области CoreShift.'}" Margin="0,6,0,8" />
               <ComboBox x:Name="BackgroundPicker" Style="{StaticResource DarkComboBox}" SelectionChanged="Changed"
                         AutomationProperties.Name="{DynamicResource 'UI:Фон CoreShift'}">
                 <ComboBoxItem Content="{DynamicResource 'UI:Печатная плата'}" />

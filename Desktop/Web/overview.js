@@ -51,6 +51,7 @@ export function createOverview(send) {
     };
     for (const [id, key] of Object.entries(staticLabels)) text(byId(id), term(key));
     for (const [id, value] of Object.entries({
+      "advice-title": data.adviceTitle, "advice-reason": data.adviceReason, advice: data.action, mark: data.markLabel,
       host: data.host, windows: data.windows, "refresh-status": data.refresh,
       "cpu-value": data.cpu, "ram-value": data.ram, "ram-detail": data.ramDetail,
       "disk-value": data.disk, "disk-detail": data.diskDetail, "part-label": data.partTitle,
@@ -58,9 +59,10 @@ export function createOverview(send) {
     })) text(byId(id), value || "—");
     byId("refresh-status").dataset.warning = String(Boolean(data.warning));
     byId("disk-meter").value = data.diskFill || 0;
-    const sampleCount = Math.floor(60 / (data.interval || 1));
-    history(charts[0], data.cpuHistory, sampleCount, palette?.accent);
-    history(charts[1], data.ramHistory, sampleCount, palette?.violet);
+    byId("mark").disabled = !data.markEnabled;
+    text(byId("mark-text"), data.markText || "");
+    history(charts[0], "cpu", palette?.accent);
+    history(charts[1], "ram", palette?.violet);
     const plan = byId("board-plan");
     if (!partButtons) {
       partButtons = partKeys.map((_, i) => {
@@ -118,12 +120,12 @@ export function createOverview(send) {
     } else board?.pause();
   }
 
-  function history(canvas, input, sampleCount, color = "#9bd5c8") {
-    const points = input || [];
+  function history(canvas, key, color = "#9bd5c8") {
+    const points = data.points || [];
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     if (!width || !height) return;
-    const signature = JSON.stringify([width, height, color, sampleCount, points]);
+    const signature = JSON.stringify([width, height, color, data.markAge, points]);
     if (chartCache.get(canvas) === signature) return;
     chartCache.set(canvas, signature);
     const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
@@ -138,27 +140,25 @@ export function createOverview(send) {
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.7;
     const path = new Path2D();
-    const startX = width * (1 - (points.length - 1) / (sampleCount - 1));
-    points.forEach((value, i) => {
-      const x = startX + i * width / (sampleCount - 1);
-      const y = 3 + (1 - Math.max(0, Math.min(value, 100)) / 100) * (height - 6);
-      if (i) path.lineTo(x, y);
+    let connected = false;
+    for (const sample of points) {
+      const value = sample[key];
+      if (value == null) { connected = false; continue; }
+      const x = width * (1 - sample.age / 60000);
+      const y = 3 + (1 - value / 100) * (height - 6);
+      if (connected) path.lineTo(x, y);
       else path.moveTo(x, y);
-      if (i === points.length - 1) {
+      connected = true;
+      if (sample.age === 0) {
         ctx.fillStyle = color;
         ctx.fillRect(x - 3, y - 1.5, 3, 3);
       }
-    });
-    const fill = new Path2D(path);
-    fill.lineTo(width, height);
-    fill.lineTo(startX, height);
-    fill.closePath();
-    const gradient = ctx.createLinearGradient(0, 0, 0, height);
-    gradient.addColorStop(0, color + "42");
-    gradient.addColorStop(1, color + "00");
-    ctx.fillStyle = gradient;
-    ctx.fill(fill);
+    }
     ctx.stroke(path);
+    if (data.markAge != null && data.markAge >= 0 && data.markAge <= 60000) {
+      ctx.fillStyle = getComputedStyle(canvas).color;
+      ctx.fillRect(width * (1 - data.markAge / 60000) - 1, 0, 1, height);
+    }
   }
 
   return update;

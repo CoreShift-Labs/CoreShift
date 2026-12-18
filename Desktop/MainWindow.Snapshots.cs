@@ -179,8 +179,7 @@ public partial class MainWindow
                 string? executable = null;
                 try { executable = process.MainModule?.FileName; }
                 catch (Exception ex) when (IsSystemError(ex)) { Debug.WriteLine(ex.Message); }
-                string? id = string.IsNullOrEmpty(executable) ? null
-                    : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(executable.ToUpperInvariant())));
+                string? id = FocusSelection.Key(executable);
                 samples.Add(new ApplicationUsage(name, process.WorkingSet64, id, MemoryOptimizer.ReadPrivateWorkingSet(process.Id, started)));
             }
             catch (Exception ex) when (IsSystemError(ex)) { Debug.WriteLine(ex.Message); }

@@ -17,7 +17,7 @@ internal static class PagefileIncrease
     internal sealed record State(Target? File, bool HasBackup, uint Minimum, uint SuggestedInitial, uint SuggestedMaximum,
         uint Capacity, ulong FreeBytes, string? Issue)
     {
-        internal uint MinimumMaximum => Math.Min(Capacity, File?.Maximum ?? 0);
+        internal uint MinimumMaximum => File?.Maximum ?? 0;
 
         internal bool Accepts(uint initial, uint maximum) =>
             Issue is null && File is not null && initial >= Minimum && maximum >= Math.Max(initial, MinimumMaximum) && maximum <= Capacity;
@@ -56,6 +56,10 @@ internal static class PagefileIncrease
                 ramMiB = (installed.Value + MiB - 1) / MiB;
             minimum = Math.Max(minimum, checked((uint)(ramMiB + 257)));
         }
+
+        if (capacity < file.Maximum)
+            return new State(file, saved, minimum, 0, 0, capacity, free,
+                UiText.Get("Чтобы сохранить заданный максимум и оставить на диске 2 ГБ, сначала освободите место."));
 
         if (capacity < minimum)
             return new State(file, saved, minimum, 0, 0, capacity, free,
@@ -260,6 +264,8 @@ internal static class PagefileIncrease
         else
             settings.SetValue(PagingFiles, entries, RegistryValueKind.MultiString);
         settings.Flush();
+        if (!Same(ReadEntries(settings), entries))
+            throw new InvalidOperationException(UiText.Get("Windows не подтвердила значение параметра. Резервная копия сохранена."));
     }
 
     private static bool Same(string[]? left, string[]? right) =>

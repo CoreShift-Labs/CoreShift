@@ -30,6 +30,8 @@
   <Target Name="ConfigureDesktopBundle" BeforeTargets="_ComputeFilesToBundle">
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+          Condition="'%(ResolvedFileToPublish.Extension)' == '.xml' and $([System.String]::Copy('%(ResolvedFileToPublish.Filename)').StartsWith('Microsoft.Web.WebView2.'))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
           Condition="'%(ResolvedFileToPublish.RelativePath)' == 'SmartResourceDispatcher.runtimeconfig.json'
                   or '%(ResolvedFileToPublish.RelativePath)' == 'SmartResourceDispatcher.deps.json'
                   or '%(ResolvedFileToPublish.RelativePath)' == 'SmartResourceDispatcher.exe'" />

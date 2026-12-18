@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="DesktopSmoke/**/*.cs" />
     <ProjectReference Include="../SmartResourceDispatcher.csproj" />
   </ItemGroup>
 </Project>

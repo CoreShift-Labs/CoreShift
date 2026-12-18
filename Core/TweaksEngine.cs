@@ -314,6 +314,8 @@ internal static class TweaksEngine
             return false;
 
         int? current = ReadDword(hive, tweak);
+        if (!restore && tweak.Id is ("windows-uac" or "explorer-smartscreen") && tweak.AppliedValue != 1)
+            throw new InvalidOperationException(UiText.Get("Отключение защиты недоступно."));
         if (tweak.Configurable && !restore && (tweak.AppliedValue < tweak.MinimumValue || tweak.AppliedValue > tweak.MaximumValue ||
             tweak.Id == "telemetry" && tweak.AppliedValue == 2))
             throw new ArgumentOutOfRangeException(nameof(tweak), tweak.Id == "telemetry"
@@ -418,5 +420,7 @@ internal static class TweaksEngine
         else
             key?.DeleteValue(tweak.ValueName, throwOnMissingValue: false);
         key?.Flush();
+        if (ReadDword(hive, tweak) != value)
+            throw new InvalidOperationException(UiText.Get("Windows не подтвердила значение параметра. Резервная копия сохранена."));
     }
 }

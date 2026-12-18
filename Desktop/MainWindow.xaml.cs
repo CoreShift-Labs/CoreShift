@@ -108,6 +108,7 @@ public partial class MainWindow : Window
     private long lastDiskRead;
     private Overview? lastOverview;
     private bool loadingTweaks;
+    private bool refreshTweaksPending;
     private bool loadingProfileApplications;
     private bool closing;
     private bool allowClose;
@@ -320,13 +321,18 @@ public partial class MainWindow : Window
         if (!overviewTimer.IsEnabled)
         {
             overviewTimer.Start();
-            if (componentInventory is null)
+            if (componentInventory is null && (webRequested || BoardDrawer.IsExpanded || OverviewDetails.IsExpanded))
                 _ = RefreshComponentsAsync();
             await RefreshOverviewAsync();
         }
     }
 
-    private async void OverviewDetailsExpanded(object sender, RoutedEventArgs e) => await RefreshOverviewAsync();
+    private async void OverviewDetailsExpanded(object sender, RoutedEventArgs e)
+    {
+        if (!initialized) return;
+        _ = RefreshComponentsAsync();
+        await RefreshOverviewAsync();
+    }
 
     private async Task RefreshOverviewAsync()
     {
@@ -337,7 +343,7 @@ public partial class MainWindow : Window
         try
         {
             bool showPagefiles = OverviewDetails.IsExpanded;
-            bool readStorage = lastDiskRead == 0 || Stopwatch.GetElapsedTime(lastDiskRead) >= TimeSpan.FromSeconds(5);
+            bool readStorage = mark is not null || lastDiskRead == 0 || Stopwatch.GetElapsedTime(lastDiskRead) >= TimeSpan.FromSeconds(5);
             var cachedDrive = lastOverview?.Drive;
             var overview = await RunInBackground(() => ReadOverview(showPagefiles, readStorage, cachedDrive), updateWeb: false);
             if (closing || !overviewTimer.IsEnabled)
@@ -578,10 +584,25 @@ public partial class MainWindow : Window
         SetStatus(CleanStatus, UiText.Get("Удаляем файлы из предпросмотра…"));
         try
         {
-            var result = await RunInBackground(() => DiskCleaner.Clean(selected.Select(row => row.Candidate)));
+            var (result, freeChange) = await RunInBackground(() =>
+            {
+                static ulong? Free()
+                {
+                    try { return ReadSystemDrive()?.FreeBytes; }
+                    catch (Exception ex) when (IsSystemError(ex)) { return null; }
+                }
+                var before = Free();
+                var cleaned = DiskCleaner.Clean(selected.Select(row => row.Candidate));
+                var after = Free();
+                return (cleaned, (long?)after - (long?)before);
+            });
+            lastDiskRead = 0;
             SetStatus(CleanStatus, UiText.Format($"Удалено: {result.DeletedFiles:N0} · {DiskCleaner.FormatBytes(result.DeletedBytes)}. ") +
                 UiText.Format($"Занято: {result.BusyFiles}. Windows отказала в доступе: {result.DeniedFiles}. ") +
-                UiText.Format($"Изменились или недоступны: {result.SkippedFiles}."));
+                UiText.Format($"Изменились или недоступны: {result.SkippedFiles}.") +
+                (freeChange is { } delta
+                    ? UiText.Format($" Свободное место на диске Windows изменилось на {FormatGrowth(delta)} с учётом работы других программ.")
+                    : ""));
         }
         catch (Exception ex) when (IsSystemError(ex))
         {
@@ -621,29 +642,39 @@ public partial class MainWindow : Window
     private async Task RefreshTweaksAsync()
     {
         if (loadingTweaks)
+        {
+            refreshTweaksPending = true;
             return;
+        }
 
         loadingTweaks = true;
         SetTweakControls(false);
         try
         {
-            var (performance, diagnostics, recommendations, cloud, appPrivacy, appearance, explorer, taskbar) = await RunInBackground(() => (
-                TweaksEngine.PerformanceCatalog.Select(ReadTweak).ToArray(),
-                TweaksEngine.DiagnosticPrivacyCatalog.Select(ReadTweak).ToArray(),
-                TweaksEngine.RecommendationPrivacyCatalog.Select(ReadTweak).ToArray(),
-                TweaksEngine.CloudPrivacyCatalog.Select(ReadTweak).ToArray(),
-                TweaksEngine.AppPrivacyCatalog.Select(ReadTweak).ToArray(),
-                TweaksEngine.PersonalizationCatalog.Select(ReadTweak).ToArray(),
-                TweaksEngine.ExplorerCatalog.Select(ReadTweak).ToArray(),
-                TweaksEngine.TaskbarCatalog.Select(ReadTweak).ToArray()));
-            UpdateTweakRows(TweakItems, performance);
-            UpdateTweakRows(DiagnosticPrivacyItems, diagnostics);
-            UpdateTweakRows(RecommendationPrivacyItems, recommendations);
-            UpdateTweakRows(CloudPrivacyItems, cloud);
-            UpdateTweakRows(AppPrivacyItems, appPrivacy);
-            UpdateTweakRows(PersonalizationItems, appearance);
-            UpdateTweakRows(ExplorerPersonalizationItems, explorer);
-            UpdateTweakRows(TaskbarPersonalizationItems, taskbar);
+            do
+            {
+                refreshTweaksPending = false;
+                (ItemsControl List, IEnumerable<WindowsTweak> Catalog)[] groups =
+                    PrivacyNav.IsChecked == true ?
+                    [
+                        (DiagnosticPrivacyItems, TweaksEngine.DiagnosticPrivacyCatalog),
+                        (RecommendationPrivacyItems, TweaksEngine.RecommendationPrivacyCatalog),
+                        (CloudPrivacyItems, TweaksEngine.CloudPrivacyCatalog),
+                        (AppPrivacyItems, TweaksEngine.AppPrivacyCatalog)
+                    ] : PersonalizationNav.IsChecked == true ?
+                    [
+                        (PersonalizationItems, TweaksEngine.PersonalizationCatalog),
+                        (ExplorerPersonalizationItems, TweaksEngine.ExplorerCatalog),
+                        (TaskbarPersonalizationItems, TweaksEngine.TaskbarCatalog)
+                    ] : TweaksNav.IsChecked == true ? [(TweakItems, TweaksEngine.PerformanceCatalog)] : [];
+                if (groups.Length == 0) break;
+                var rows = await RunInBackground(() => groups.Select(group =>
+                    group.Catalog.Select(ReadTweak).ToArray()).ToArray());
+                if (closing) return;
+                for (int i = 0; i < groups.Length; i++)
+                    UpdateTweakRows(groups[i].List, rows[i]);
+            }
+            while (refreshTweaksPending);
         }
         finally
         {
@@ -700,12 +731,20 @@ public partial class MainWindow : Window
             await ChangeTweakAsync(row, restore: true);
     }
 
+    private static string RegistryTarget(WindowsTweak tweak, bool restore)
+    {
+        string hive = tweak.Hive == Microsoft.Win32.RegistryHive.CurrentUser ? "HKCU" : "HKLM";
+        string value = restore ? UiText.Get("исходное значение") : $"DWORD {tweak.AppliedValue}";
+        return $@"{hive}\{tweak.Key}\{tweak.ValueName} → {value}";
+    }
+
     private async Task ChangeTweakAsync(TweakRow row, bool restore)
     {
         if (closing || loadingTweaks || (restore ? !row.CanRestore : !row.CanApply))
             return;
 
-        if (!restore && !Confirm(row.Name, $"{row.Description}\n\n{row.Risk}", UiText.Get("Применить")))
+        if (!Confirm(row.Name, $"{row.Description}\n\n{row.Risk}\n\n{RegistryTarget(row.Tweak, restore)}",
+            UiText.Get(restore ? "Восстановить" : "Применить")))
             return;
 
         var status = PrivacyNav.IsChecked == true ? PrivacyStatus : PersonalizationNav.IsChecked == true ? PersonalizationStatus : TweaksStatus;
@@ -734,6 +773,7 @@ public partial class MainWindow : Window
                 row.Update(await RunInBackground(() => ReadTweak(row.Tweak)));
             loadingTweaks = false;
             SetTweakControls(true);
+            if (!closing && refreshTweaksPending) await RefreshTweaksAsync();
             SendWebState();
         }
     }
@@ -741,7 +781,7 @@ public partial class MainWindow : Window
     private async void RefreshProfileApplicationsClick(object sender, RoutedEventArgs e) =>
         await RefreshProfileApplicationsAsync();
 
-    private async Task RefreshProfileApplicationsAsync()
+    private async Task RefreshProfileApplicationsAsync(string[]? recall = null)
     {
         if (loadingProfileApplications || profileStop is not null || closing)
             return;
@@ -753,12 +793,25 @@ public partial class MainWindow : Window
         SetStatus(ProfileApplicationStatus, UiText.Get("Получаем список процессов…"));
         try
         {
-            var applications = await RunInBackground(ReadProfileApplications);
+            var (applications, matches) = await RunInBackground(() =>
+            {
+                var rows = ReadProfileApplications();
+                var found = recall is null ? null : FocusSelection.Match(recall,
+                    rows.Select(row => (row.Process.Id, ReadApplicationKey(row.Process))));
+                return (rows, found);
+            });
             if (closing)
                 return;
 
+            if (matches is not null && recall is not null)
+            {
+                ProfileProcessFilter.Clear();
+                SetStatus(GroupStatus, UiText.Format($"Найдено однозначно {matches.Count} из {recall.Length}. Проверьте выбор перед запуском."));
+            }
             foreach (var app in applications)
-                app.IsSelected = selected.Contains(app.Process);
+                app.IsSelected = matches?.Contains(app.Process.Id) ?? selected.Contains(app.Process);
+            if (matches is not null)
+                applications = applications.OrderByDescending(app => app.IsSelected).ToArray();
             profileApplications = applications;
             profileApplicationView = CollectionViewSource.GetDefaultView(applications);
             profileApplicationView.Filter = item => item is ProfileApplicationRow app &&
@@ -909,6 +962,8 @@ public partial class MainWindow : Window
         ProfileApplication.IsEnabled = canChoose && ProfileApplication.HasItems;
         ProfileProcessFilter.IsEnabled = canChoose;
         RefreshProfileApplicationsButton.IsEnabled = canChoose;
+        SaveGroupButton.IsEnabled = canChoose && chosen > 0;
+        RecallGroupButton.IsEnabled = ForgetGroupButton.IsEnabled = canChoose && hasFocusGroup;
         PriorityChoices.IsEnabled = !running;
         CompareMode.IsEnabled = !running;
         FocusBackground.IsEnabled = !running;

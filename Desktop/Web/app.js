@@ -218,6 +218,8 @@ byId("settings").oncancel = () => send("settingsClose");
 byId("confirmation-cancel").onclick = () => answerConfirmation(false);
 byId("confirmation-accept").onclick = () => answerConfirmation(true);
 byId("confirmation").oncancel = event => { event.preventDefault(); answerConfirmation(false); };
+byId("advice").onclick = () => send("advice");
+byId("mark").onclick = () => send("mark");
 byId("quick-diagnosis").onclick = () => send("quickDiagnosis");
 byId("my-changes").onclick = () => send("myChanges");
 byId("snapshots").onclick = () => send("navigate", 7);

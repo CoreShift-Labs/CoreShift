@@ -38,7 +38,7 @@ public partial class MainWindow
             ? "UI:Перетащите для поворота, прокрутите для масштаба."
             : "UI:Выберите компонент, чтобы увидеть показания.");
 
-        if (!show || webReady || !initialized || closing || !IsVisible || !OverviewPage.IsVisible || WindowState == WindowState.Minimized)
+        if (!show || !BoardDrawer.IsExpanded || webReady || !initialized || closing || !IsVisible || !OverviewPage.IsVisible || WindowState == WindowState.Minimized)
         {
             ReleaseBoardView();
             return;
@@ -161,7 +161,7 @@ public partial class MainWindow
 
     private async Task RefreshBoardGpuAsync(bool force = false)
     {
-        if (closing || readingBoardGpu || boardSelection != BoardPart.Graphics ||
+        if ((!webReady && !BoardDrawer.IsExpanded) || closing || readingBoardGpu || boardSelection != BoardPart.Graphics ||
             !OverviewPage.IsVisible || WindowState == WindowState.Minimized)
             return;
         if (!force && (dashboardGraphics is not null && !preferences.ShowHardwareSensors ||

@@ -20,6 +20,7 @@ public partial class MainWindow
         public string Detail { get; private set; } = detail;
         public string Status { get; private set; } = status;
         public bool CanEnable { get; private set; } = canEnable;
+        public Visibility DisableVisibility => VisibleWhen(Choice.Tweak.Id is not ("windows-uac" or "explorer-smartscreen"));
         public bool CanDisable { get; private set; } = canDisable;
         public bool CanRestore { get; private set; } = canRestore;
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -114,16 +115,16 @@ public partial class MainWindow
         string operation = AutomationOperation(button);
         bool restore = operation == "restore";
         bool enable = operation == "enable";
-        if (restore ? !row.CanRestore : enable ? !row.CanEnable : !row.CanDisable)
+        if (restore ? !row.CanRestore : enable ? !row.CanEnable : !row.CanDisable || row.DisableVisibility != Visibility.Visible)
             return;
         string action = UiText.Get(restore ? "Восстановить" : enable ? "Включить" : "Отключить");
-        if (!Confirm(row.Name, row.Detail, action)) return;
+        var tweak = row.Choice.Tweak with { AppliedValue = enable || restore ? row.Choice.OnValue : 1 - row.Choice.OnValue };
+        if (!Confirm(row.Name, row.Detail + "\n\n" + RegistryTarget(tweak, restore), action)) return;
 
         var status = PrivacyNav.IsChecked == true ? WindowsProtectionStatus : WindowsAppearanceStatus;
         changingWindowsSetting = true;
         try
         {
-            var tweak = row.Choice.Tweak with { AppliedValue = enable ? row.Choice.OnValue : 1 - row.Choice.OnValue };
             bool changed = await ChangeTweakWithPrivilegesAsync(tweak, restore);
             if (changed && tweak.Hive == RegistryHive.CurrentUser)
                 _ = SendMessageTimeout(new IntPtr(0xffff), 0x001a, 0, "ImmersiveColorSet", 2, 150, out _);

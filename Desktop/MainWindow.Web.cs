@@ -319,6 +319,12 @@ public partial class MainWindow
                 case "refresh" when OverviewNav.IsChecked == true && RefreshComponentsButton.IsEnabled:
                     RefreshComponentsClick(RefreshComponentsButton, new RoutedEventArgs());
                     break;
+                case "mark" when OverviewNav.IsChecked == true:
+                    MarkClick(this, new RoutedEventArgs());
+                    break;
+                case "advice" when OverviewNav.IsChecked == true:
+                    AdviceClick(this, new RoutedEventArgs());
+                    break;
                 case "quickDiagnosis" when OverviewNav.IsChecked == true:
                     OpenQuickDiagnosisClick(this, new RoutedEventArgs());
                     break;
@@ -450,7 +456,11 @@ public partial class MainWindow
                 warning = lastOverview?.HasErrors == true,
                 cpu = CpuLoadText.Text, ram = RamPercent.Text, ramDetail = RamUsage.Text,
                 disk = SystemDiskFreeText.Text, diskDetail = SystemDiskVolumeText.Text, diskFill = SystemDiskMeter.Value,
-                cpuHistory = cpuHistory.Select(value => Math.Round(value, 1)), ramHistory = ramHistory.Select(value => Math.Round(value, 1)),
+                adviceTitle = AdviceTitle.Text, adviceReason = AdviceReason.Text, action = AdviceAction.Content,
+                markLabel = MarkButton.Content, markEnabled = MarkButton.IsEnabled, markText = mark is null ? "" : MarkStatus.Text,
+                markAge = mark is null ? (long?)null : timeline.Now - mark.Tick,
+                points = timeline.Samples.Select(p => new { age = timeline.Now - p.Time,
+                    cpu = p.Cpu is double c ? Math.Round(c, 1) : (double?)null, ram = p.Ram is double m ? Math.Round(m, 1) : (double?)null }),
                 part = (int)boardSelection, partTitle = BoardSelectionLabel.Text, partName = BoardSelectionName.Text,
                 drives = componentInventory?.Drives,
                 driveIndex = componentInventory is { } hardware ? Math.Max(0, Array.FindIndex(hardware.Drives, item => item.Number == CurrentBoardDrive?.Number)) : 0,
