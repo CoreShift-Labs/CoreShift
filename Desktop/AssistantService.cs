@@ -56,11 +56,11 @@ internal static class AssistantService
     }
 
     internal static Task<string> ReplyAsync(string apiKey, IReadOnlyList<Turn> history, string question, Source[] sources,
-        string? device, byte[]? image, CancellationToken token) =>
+        string? device, ReadOnlyMemory<byte>? image, CancellationToken token) =>
         RequestReplyAsync(Client, apiKey, history, question, sources, device, image, token);
 
     internal static async Task<string> RequestReplyAsync(HttpClient http, string apiKey, IReadOnlyList<Turn> history, string question,
-        Source[] sources, string? device, byte[]? image, CancellationToken token)
+        Source[] sources, string? device, ReadOnlyMemory<byte>? image, CancellationToken token)
     {
         var notes = string.Join('\n', sources.Select((source, index) => $"[{index + 1}] {source.Title} — {(UiText.IsEnglish ? source.English : source.Russian)}"));
         var instructions = $"""
@@ -103,7 +103,7 @@ internal static class AssistantService
         object prompt = image is null ? question : new object[]
         {
             new { type = "text", text = question },
-            new { type = "image_url", image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(image) } }
+            new { type = "image_url", image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(image.Value.Span) } }
         };
         var messages = recent.Prepend(new { role = "system", content = (object)instructions })
             .Append(new { role = "user", content = prompt }).ToArray();
@@ -123,4 +123,5 @@ internal static class AssistantService
         return Regex.Replace(answer, @"\[(\d+)\]", match =>
             int.TryParse(match.Groups[1].Value, out int index) && index >= 1 && index <= sources.Length ? match.Value : "");
     }
+
 }

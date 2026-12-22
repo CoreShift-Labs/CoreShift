@@ -26,8 +26,8 @@ public partial class MainWindow
             return null;
 
         string? name = dashboardGraphics?.Name ?? await RunInBackground(() =>
-            ReadGraphicsInfo().OrderByDescending(adapter => adapter.VideoMemory).FirstOrDefault()?.Name);
-        return name is null ? null : await RunInBackground(() => ReadDashboardGpu(name).Temperature);
+            ReadGraphicsInfo().OrderByDescending(adapter => adapter.VideoMemory).FirstOrDefault()?.Name, updateWeb: false);
+        return name is null ? null : await RunInBackground(() => ReadDashboardGpu(name).Temperature, updateWeb: false);
     }
 
     private Task<MemoryKnowledge.Configuration> ReadAssistantMemoryAsync()
@@ -41,12 +41,12 @@ public partial class MainWindow
             var modules = ReadMemoryModules().Select(module => new MemoryKnowledge.Module(
                 module.Slot, module.PartNumber, module.Type, module.ConfiguredSpeed)).ToArray();
             return new MemoryKnowledge.Configuration(board?.Manufacturer, board?.Model, cpu, modules);
-        });
+        }, updateWeb: false);
     }
 
     private Task<string> ReadAssistantSnapshotAsync(CancellationToken token)
     {
         bool readGpuSensors = preferences.ShowHardwareSensors;
-        return RunInBackground(() => ReadAssistantSnapshot(readGpuSensors, token));
+        return RunInBackground(() => ReadAssistantSnapshot(readGpuSensors, token), updateWeb: false);
     }
 }

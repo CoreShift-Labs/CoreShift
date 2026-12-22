@@ -4,7 +4,7 @@ using System.Windows.Media.Imaging;
 
 namespace CoreShift.Desktop;
 
-internal sealed record AssistantImage(string Name, byte[] Png, BitmapSource Preview)
+internal sealed record AssistantImage(string Name, ReadOnlyMemory<byte> Png, BitmapSource Preview)
 {
     private const int AttachmentMaxBytes = 12 * 1024 * 1024;
     private const int MaxDimension = 1440;
@@ -71,6 +71,6 @@ internal sealed record AssistantImage(string Name, byte[] Png, BitmapSource Prev
         var preview = new CachedBitmap(new TransformedBitmap(pixels, new ScaleTransform(scale, scale)),
             BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
         preview.Freeze();
-        return new(name, stream.ToArray(), preview);
+        return new(name, stream.GetBuffer().AsMemory(0, (int)stream.Length), preview);
     }
 }

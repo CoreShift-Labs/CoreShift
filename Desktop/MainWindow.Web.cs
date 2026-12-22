@@ -21,8 +21,13 @@ public partial class MainWindow
     private const string WebOrigin = "https://coreshift.invalid";
     private const string WebEntry = WebOrigin + "/index.html";
     private static readonly TimeSpan WebIdleReleaseDelay = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan WebUpdateInterval = TimeSpan.FromMilliseconds(850);
-    private static readonly TimeSpan WebMemoryUpdateInterval = TimeSpan.FromSeconds(3);
+    private const int WebCleanWindowSize = 40;
+    [Flags]
+    private enum WebParts
+    {
+        None = 0, Body = 1, Overview = 2, Chrome = 4, Banner = 8, Settings = 16, Confirmation = 32,
+        All = Body | Overview | Chrome | Banner | Settings | Confirmation
+    }
     private static readonly string[] WebPaletteKeys = ["Canvas", "Panel", "Raised", "Line", "Text", "Muted", "Accent",
         "AccentText", "Selected", "Hover", "Warning", "Violet", "BoardSurface", "Standby"];
     private static readonly string[] WebLabelKeys =
@@ -41,10 +46,14 @@ public partial class MainWindow
     private WebView2? webView;
     private WebControlProjection? webProjection;
     private SettingsWindow? webSettings;
-    private DispatcherTimer? webTimer;
     private DispatcherTimer? webReleaseTimer;
     private WebChromeData? webChromeData;
-    private string? lastWebState;
+    private WebParts pendingWebParts;
+    private DispatcherOperation? pendingWebUpdate;
+    private readonly Dictionary<string, JsonElement> lastWebSections = new(StringComparer.Ordinal);
+    private int lastWebPage = -1;
+    private int webCleanStart;
+    private int webCleanRevision;
     private bool preparingWeb;
     private bool webReady;
     private bool webFailed;
@@ -79,7 +88,6 @@ public partial class MainWindow
     {
         if (!WebForeground)
         {
-            webTimer?.Stop();
             CompleteWebConfirmation(false);
             SyncWebMemoryTarget();
             if (webReady && !closing)
@@ -103,8 +111,7 @@ public partial class MainWindow
         if (webReady)
         {
             SyncWebMemoryTarget();
-            webTimer?.Start();
-            SendWebState();
+            SendWebState(WebParts.All);
         }
     }
 
@@ -253,8 +260,6 @@ public partial class MainWindow
             KeyboardNavigation.SetTabNavigation(WindowSurface, KeyboardNavigationMode.None);
             WindowChrome.GetWindowChrome(this)?.SetCurrentValue(WindowChrome.CaptionHeightProperty, 0d);
             ReleaseBoardView();
-            webTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = WebUpdateInterval };
-            webTimer.Tick += (_, _) => SendWebState();
             SyncWebVisibility();
             webView.Focus();
             return;
@@ -279,6 +284,22 @@ public partial class MainWindow
                 case "control" when request.Id is { Length: <= 196 } id:
                     webProjection?.Invoke(id, request.Value);
                     break;
+                case "cleanWindow" when CleanNav.IsChecked == true && lastScan is { } scan &&
+                    request.Id == webCleanRevision.ToString(CultureInfo.InvariantCulture) &&
+                    TryWebIndex(request.Value, scan.Files.Count, out int start):
+                    if (webCleanStart != start)
+                    {
+                        webCleanStart = start;
+                        SendWebState();
+                    }
+                    return;
+                case "cleanInclude" when CleanNav.IsChecked == true && lastScan is { } clean &&
+                    CleanCategoryChoices.IsEnabled && request.Id?.StartsWith($"{webCleanRevision}:", StringComparison.Ordinal) == true &&
+                    int.TryParse(request.Id.AsSpan(request.Id.IndexOf(':') + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int index) &&
+                    (uint)index < (uint)clean.Files.Count && request.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                    clean.Files[index].Included = request.Value.GetBoolean();
+                    SendWebState();
+                    return;
                 case "settings":
                     webSettings ??= new SettingsWindow(this, preferences, projected: true);
                     break;
@@ -298,6 +319,12 @@ public partial class MainWindow
                     break;
                 case "refresh" when OverviewNav.IsChecked == true && RefreshComponentsButton.IsEnabled:
                     RefreshComponentsClick(RefreshComponentsButton, new RoutedEventArgs());
+                    break;
+                case "mark" when OverviewNav.IsChecked == true:
+                    MarkClick(this, new RoutedEventArgs());
+                    break;
+                case "advice" when OverviewNav.IsChecked == true:
+                    AdviceClick(this, new RoutedEventArgs());
                     break;
                 case "quickDiagnosis" when OverviewNav.IsChecked == true:
                     OpenQuickDiagnosisClick(this, new RoutedEventArgs());
@@ -330,65 +357,130 @@ public partial class MainWindow
         {
             Debug.WriteLine(ex);
         }
-        SendWebState();
+        SendWebState(operation switch
+        {
+            "navigate" or "search" => WebParts.Body | WebParts.Settings,
+            "settings" or "settingsClose" or "settingsSection" => WebParts.Settings,
+            "control" when request.Id?.StartsWith("settings", StringComparison.Ordinal) == true => WebParts.Settings,
+            "control" when request.Id?.StartsWith("update.", StringComparison.Ordinal) == true => WebParts.Banner,
+            "control" => WebParts.Body,
+            "refresh" or "part" or "boardDrive" or "partDetails" => WebParts.Overview,
+            _ => WebParts.None
+        });
     }
 
-    private void SendWebState()
+    private void SendWebState(WebParts parts = WebParts.Body)
+    {
+        if (!webReady || parts == WebParts.None)
+            return;
+        pendingWebParts |= parts;
+        if (WebForeground && pendingWebUpdate is null)
+        {
+            pendingWebUpdate = Dispatcher.BeginInvoke(() =>
+            {
+                pendingWebUpdate = null;
+                FlushWebState();
+            }, DispatcherPriority.Background);
+        }
+    }
+
+    internal void RefreshWebSettings() => SendWebState(WebParts.Settings);
+
+    private void FlushWebState()
     {
         if (webProjection is not { } projection || webView?.CoreWebView2 is not { } core || !webReady || !WebForeground)
             return;
         int page = Math.Max(0, Array.FindIndex(SectionButtons, button => button.IsChecked == true));
-        var interval = page == (int)WorkspacePage.Memory ? WebMemoryUpdateInterval : WebUpdateInterval;
-        if (webTimer is { } timer && timer.Interval != interval)
-            timer.Interval = interval;
-        FrameworkElement[] panels = [OverviewPage, PcInfoPage, MemoryPage, CleanPage, TweaksPage, PrivacyPage,
-            ProfilePage, SnapshotsPage, PackagesPage, PersonalizationPage];
-        projection.Begin();
-        var chrome = webChromeData ??= ReadWebChrome();
-        var body = page switch
+        WebParts parts = pendingWebParts;
+        pendingWebParts = WebParts.None;
+        var delta = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        void Include(string section, object? value)
         {
-            0 => projection.Project("overview", OverviewDetails),
-            1 => ProjectPcInfo(projection),
-            _ => projection.Project($"page{page}", panels[page])
-        };
-        string wire = JsonSerializer.Serialize(new
+            var json = JsonSerializer.SerializeToElement(value, WebJson);
+            if (!lastWebSections.TryGetValue(section, out var previous) || !JsonElement.DeepEquals(previous, json))
+                delta.Add(section, json);
+        }
+
+        if (page != lastWebPage)
         {
-            page, body, chrome.Palette, chrome.Labels, scrollTarget = webScrollTarget,
-            confirmation = webConfirmation,
-            english = UiText.IsEnglish, light = lightTheme, density = (int)preferences.Density,
-            background = (int)preferences.Background,
-            glass = !SystemParameters.HighContrast,
-            animation = UiMotion.CanAnimate(WindowSurface), hover = preferences.HoverEffects && UiMotion.CanAnimate(WindowSurface),
-            artwork = preferences.ShowHardwareArtwork, initial3D = preferences.OpenBoardIn3D,
-            chrome.Navigation, chrome.Search,
-            banner = projection.Project("update", UpdateBanner),
-            settings = webSettings is not { } settings ? null : new
+            Include("page", page);
+            parts |= WebParts.Body | WebParts.Overview;
+        }
+        if ((parts & WebParts.Chrome) != 0)
+        {
+            var chrome = webChromeData ??= ReadWebChrome();
+            Include("chrome", new
+            {
+                chrome.Palette, chrome.Labels, chrome.Navigation, chrome.Search,
+                english = UiText.IsEnglish, light = lightTheme, density = (int)preferences.Density,
+                background = (int)preferences.Background, glass = !SystemParameters.HighContrast,
+                animation = UiMotion.CanAnimate(WindowSurface), hover = preferences.HoverEffects && UiMotion.CanAnimate(WindowSurface),
+                artwork = preferences.ShowHardwareArtwork, initial3D = preferences.OpenBoardIn3D
+            });
+        }
+        if ((parts & WebParts.Body) != 0)
+        {
+            FrameworkElement[] panels = [OverviewPage, PcInfoPage, MemoryPage, CleanPage, TweaksPage, PrivacyPage,
+                ProfilePage, SnapshotsPage, PackagesPage, PersonalizationPage];
+            projection.Begin();
+            Include("body", page switch
+            {
+                0 => projection.Project("overview", OverviewDetails),
+                1 => ProjectPcInfo(projection),
+                _ => projection.Project($"page{page}", panels[page])
+            });
+        }
+        if ((parts & WebParts.Banner) != 0)
+        {
+            projection.Begin("banner");
+            Include("banner", projection.Project("update", UpdateBanner));
+        }
+        if ((parts & WebParts.Settings) != 0)
+        {
+            projection.Begin("settings");
+            Include("settings", webSettings is not { } settings ? null : new
             {
                 sections = settings.WebSectionNames, index = settings.WebSectionIndex,
                 body = projection.Project($"settings{settings.WebSectionIndex}", settings.WebSection, settings.WebStatus)
-            },
-            overview = page != 0 ? null : new
+            });
+        }
+        if ((parts & WebParts.Confirmation) != 0)
+            Include("confirmation", webConfirmation);
+        if ((parts & WebParts.Overview) != 0 && page == 0)
+        {
+            Include("overview", new
             {
                 host = HostNameText.Text, windows = ComponentWindows.Text, refresh = RefreshStatus.Text, interval = preferences.OverviewInterval,
                 warning = lastOverview?.HasErrors == true,
                 cpu = CpuLoadText.Text, ram = RamPercent.Text, ramDetail = RamUsage.Text,
                 disk = SystemDiskFreeText.Text, diskDetail = SystemDiskVolumeText.Text, diskFill = SystemDiskMeter.Value,
-                cpuHistory = cpuHistory.Select(value => Math.Round(value, 1)), ramHistory = ramHistory.Select(value => Math.Round(value, 1)),
+                adviceTitle = AdviceTitle.Text, adviceReason = AdviceReason.Text, action = AdviceAction.Content,
+                markLabel = MarkButton.Content, markEnabled = MarkButton.IsEnabled, markText = mark is null ? "" : MarkStatus.Text,
+                markAge = mark is null ? (long?)null : timeline.Now - mark.Tick,
+                points = timeline.Samples.Select(p => new { age = timeline.Now - p.Time,
+                    cpu = p.Cpu is double c ? Math.Round(c, 1) : (double?)null, ram = p.Ram is double m ? Math.Round(m, 1) : (double?)null }),
                 part = (int)boardSelection, partTitle = BoardSelectionLabel.Text, partName = BoardSelectionName.Text,
                 drives = componentInventory?.Drives,
                 driveIndex = componentInventory is { } hardware ? Math.Max(0, Array.FindIndex(hardware.Drives, item => item.Number == CurrentBoardDrive?.Number)) : 0,
                 partValue = BoardSelectionReading.Text, partDetail = BoardSelectionDetail.Text,
                 components = new[] { componentInventory?.Cpu, dashboardGraphics?.Name, RamPercent.Text, SystemDiskFreeText.Text },
                 focus = OverviewFocusButton.Content?.ToString()
-            }
-        }, WebJson);
-        if (wire != lastWebState)
-        {
-            lastWebState = wire;
-            try { core.PostWebMessageAsJson(wire); }
-            catch (InvalidOperationException ex) { Debug.WriteLine(ex); }
+            });
         }
-        webScrollTarget = null;
+        if (webScrollTarget is { } target)
+            delta["scrollTarget"] = JsonSerializer.SerializeToElement(target, WebJson);
+        if (delta.Count == 0)
+            return;
+        try
+        {
+            core.PostWebMessageAsJson(JsonSerializer.Serialize(delta, WebJson));
+            foreach (var (section, value) in delta)
+                if (section != "scrollTarget")
+                    lastWebSections[section] = value;
+            lastWebPage = page;
+            webScrollTarget = null;
+        }
+        catch (InvalidOperationException ex) { Debug.WriteLine(ex); }
     }
 
     private WebChromeData ReadWebChrome()
@@ -410,6 +502,20 @@ public partial class MainWindow
 
     private WebNode? ProjectLiveItems(string id, ItemsControl list, bool enabled, Action<string, Action> register)
     {
+        if (ReferenceEquals(list, CleanItems) && lastScan is { } scan)
+        {
+            int start = Math.Clamp(webCleanStart, 0, Math.Max(0, scan.Files.Count - WebCleanWindowSize));
+            int length = Math.Min(WebCleanWindowSize, scan.Files.Count - start);
+            var cleanRows = new WebNode[length];
+            for (int offset = 0; offset < length; offset++)
+            {
+                int index = start + offset;
+                var row = scan.Files[index];
+                cleanRows[offset] = new WebNode($"{webCleanRevision}:{index}", "clean-file", Text: row.Path,
+                    Label: row.Size, Checked: row.Included, Disabled: !enabled || !CleanCategoryChoices.IsEnabled);
+            }
+            return new WebNode(id, "clean-files", Index: start, Value: webCleanRevision, Maximum: scan.Files.Count, Children: cleanRows);
+        }
         if (ReferenceEquals(list, MemoryProcesses))
             return ProjectMemoryProcesses(id, enabled, register);
         if (list.ItemsSource is not TweakRow[] policies)
@@ -466,7 +572,8 @@ public partial class MainWindow
         webConfirmed = false;
         try
         {
-            SendWebState();
+            pendingWebParts |= WebParts.Confirmation;
+            FlushWebState();
             Dispatcher.PushFrame(frame);
             return webConfirmed && !closing;
         }
@@ -474,7 +581,7 @@ public partial class MainWindow
         {
             webConfirmation = null;
             webConfirmationFrame = null;
-            SendWebState();
+            SendWebState(WebParts.Confirmation);
         }
     }
 
@@ -509,14 +616,16 @@ public partial class MainWindow
     {
         CompleteWebConfirmation(false);
         webReleaseTimer?.Stop();
-        webTimer?.Stop();
-        webTimer = null;
+        pendingWebUpdate?.Abort();
+        pendingWebUpdate = null;
+        pendingWebParts = WebParts.None;
         webProjection = null;
         webSettings = null;
         webChromeData = null;
         webSearchActions = [];
         webReady = false;
-        lastWebState = null;
+        lastWebPage = -1;
+        lastWebSections.Clear();
         var view = webView;
         if (view?.CoreWebView2 is { } core)
         {

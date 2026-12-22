@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Win32;
 
 namespace SmartResourceDispatcher.Core;
@@ -10,24 +11,25 @@ internal static class PagefileIncrease
     private const string BackupName = "pagefile-increase";
     private const string PagingFiles = "PagingFiles";
     private const ulong MiB = 1024 * 1024;
+    private const uint ReserveMiB = 2048;
 
     internal sealed record Target(string Path, uint Allocated, uint Initial, uint Maximum, string[] OtherEntries, int Position, bool Automatic);
     internal sealed record State(Target? File, bool HasBackup, uint Minimum, uint SuggestedInitial, uint SuggestedMaximum,
         uint Capacity, ulong FreeBytes, string? Issue)
     {
-        internal uint AllowedMaximum => Math.Max(Capacity, File?.Maximum ?? 0);
+        internal uint MinimumMaximum => File?.Maximum ?? 0;
 
         internal bool Accepts(uint initial, uint maximum) =>
-            initial >= Minimum && initial <= Capacity && maximum >= Math.Max(initial, File?.Maximum ?? 0) && maximum <= AllowedMaximum;
+            Issue is null && File is not null && initial >= Minimum && maximum >= Math.Max(initial, MinimumMaximum) && maximum <= Capacity;
     }
-    private sealed record SavedSettings(string[]? Original, string[] Applied);
+    private sealed record SavedSettings([property: JsonRequired] string[]? Original, [property: JsonRequired] string[] Applied);
 
     internal static State Read()
     {
         using var hive = OpenMachineHive();
         using var settings = hive.OpenSubKey(SettingsPath);
         using var backups = hive.OpenSubKey(TweaksEngine.BackupPath);
-        bool saved = backups?.GetValue(BackupName) is string;
+        bool saved = backups?.GetValue(BackupName) is not null;
         try { return ReadState(ReadEntries(settings), saved); }
         catch (InvalidDataException ex) { return new State(null, saved, 0, 0, 0, 0, 0, ex.Message); }
     }
@@ -42,7 +44,7 @@ internal static class PagefileIncrease
             throw new InvalidDataException(UiText.Get("Файл подкачки должен находиться на локальном диске."));
 
         ulong free = (ulong)drive.AvailableFreeSpace;
-        uint capacity = (uint)Math.Min(uint.MaxValue, free / MiB + file.Allocated);
+        uint capacity = CapacityWithReserve(free, file.Allocated);
         uint baseline = Math.Max(file.Initial, file.Allocated);
         uint minimum = checked(baseline + 1);
         ulong ramMiB = (MemoryAndPagefileManager.ReadMemorySnapshot().Physical.TotalBytes + MiB - 1) / MiB;
@@ -55,49 +57,38 @@ internal static class PagefileIncrease
             minimum = Math.Max(minimum, checked((uint)(ramMiB + 257)));
         }
 
+        if (capacity < file.Maximum)
+            return new State(file, saved, minimum, 0, 0, capacity, free,
+                UiText.Get("Чтобы сохранить заданный максимум и оставить на диске 2 ГБ, сначала освободите место."));
+
         if (capacity < minimum)
             return new State(file, saved, minimum, 0, 0, capacity, free,
-                UiText.Get("На диске недостаточно места для увеличения файла подкачки с учётом текущих настроек и полного дампа памяти."));
+                UiText.Get("Для увеличения файла подкачки с учётом настроек дампа на диске должно остаться не менее 2 ГБ."));
 
         uint initial = (uint)Math.Min(capacity, Math.Max(minimum, (ulong)baseline + 4096));
         // Preserve the previous manual maximum or estimate the ordinary system-managed growth limit.
         ulong previousMaximum = file.Automatic
             ? Math.Min(Math.Max(3 * ramMiB, 4096), (ulong)drive.TotalSize / (8 * MiB))
             : file.Maximum;
-        uint maximum = Math.Max(file.Maximum, (uint)Math.Min(capacity, Math.Max(initial, previousMaximum)));
+        uint maximum = (uint)Math.Min(capacity, Math.Max(initial, previousMaximum));
         return new State(file, saved, minimum, initial, maximum, capacity, free, null);
     }
 
+    internal static uint CapacityWithReserve(ulong freeBytes, uint allocated)
+    {
+        ulong freeMiB = freeBytes / MiB;
+        ulong usable = freeMiB > ReserveMiB ? freeMiB - ReserveMiB : 0;
+        return (uint)Math.Min(uint.MaxValue, usable + allocated);
+    }
+
+    private const string AutomaticPath = @"?:\pagefile.sys";
+
     internal static Target SelectTarget(string[]? entries, string windowsDrive, IReadOnlyList<PagefileUsage> activeFiles)
     {
-        const string automaticPath = @"?:\pagefile.sys";
-        var configured = new List<(string Entry, string Path, uint Initial, uint Maximum)>();
-        foreach (string entry in entries ?? [])
+        var configured = ParseEntries(entries);
+        if (configured.Count == 1 && configured[0].Path.Equals(AutomaticPath, StringComparison.OrdinalIgnoreCase))
         {
-            if (entry.Equals(automaticPath, StringComparison.OrdinalIgnoreCase))
-            {
-                configured.Add((entry, automaticPath, 0, 0));
-                continue;
-            }
-
-            // Split the size fields from the end so a path may contain spaces.
-            string value = entry.TrimEnd();
-            int maximumAt = value.LastIndexOf(' ');
-            string prefix = maximumAt > 0 ? value[..maximumAt].TrimEnd() : "";
-            int initialAt = prefix.LastIndexOf(' ');
-            if (initialAt < 1 || !uint.TryParse(prefix.AsSpan(initialAt + 1), NumberStyles.None, CultureInfo.InvariantCulture, out uint initial) ||
-                !uint.TryParse(value.AsSpan(maximumAt + 1), NumberStyles.None, CultureInfo.InvariantCulture, out uint maximum))
-                throw new InvalidDataException(UiText.Get("Windows использует формат файла подкачки, который CoreShift не может изменить."));
-            string path = prefix[..initialAt].TrimEnd();
-            if ((!IsLocalFile(path) && !path.Equals(automaticPath, StringComparison.OrdinalIgnoreCase)) ||
-                maximum < initial || (initial == 0 && maximum > 0))
-                throw new InvalidDataException(UiText.Get("Windows использует конфигурацию файла подкачки, которую CoreShift не может изменить."));
-            configured.Add((entry, path, initial, maximum));
-        }
-
-        if (configured.Any(file => file.Path.Equals(automaticPath, StringComparison.OrdinalIgnoreCase)))
-        {
-            if (configured.Count != 1 || activeFiles.Any(file => !IsLocalFile(file.Name)))
+            if (activeFiles.Any(file => !IsLocalFile(file.Name)))
                 throw new InvalidDataException(UiText.Get("Текущие автоматические расположения файлов подкачки не удалось определить."));
             var activePaths = activeFiles.Select(file => file.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             string path = activePaths.FirstOrDefault(file => OnDrive(file, windowsDrive)) ?? activePaths.FirstOrDefault()
@@ -118,11 +109,44 @@ internal static class PagefileIncrease
         }
 
         var selected = configured[index];
-        if (configured.Count(file => file.Path.Equals(selected.Path, StringComparison.OrdinalIgnoreCase)) != 1)
-            throw new InvalidDataException(UiText.Get("В параметрах Windows найдено несколько записей для одного файла подкачки."));
         configured.RemoveAt(index);
         return new Target(selected.Path, Allocation(selected.Path, activeFiles), selected.Initial, selected.Maximum,
             configured.Select(file => file.Entry).ToArray(), index, selected.Initial == 0);
+    }
+
+    private static List<(string Entry, string Path, uint Initial, uint Maximum)> ParseEntries(string[]? entries)
+    {
+        var configured = new List<(string Entry, string Path, uint Initial, uint Maximum)>();
+        foreach (string entry in entries ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+                throw new InvalidDataException(UiText.Get("Windows использует конфигурацию файла подкачки, которую CoreShift не может изменить."));
+            if (entry.Equals(AutomaticPath, StringComparison.OrdinalIgnoreCase))
+            {
+                configured.Add((entry, AutomaticPath, 0, 0));
+                continue;
+            }
+
+            // Split the size fields from the end so a path may contain spaces.
+            string value = entry.TrimEnd();
+            int maximumAt = value.LastIndexOf(' ');
+            string prefix = maximumAt > 0 ? value[..maximumAt].TrimEnd() : "";
+            int initialAt = prefix.LastIndexOf(' ');
+            if (initialAt < 1 || !uint.TryParse(prefix.AsSpan(initialAt + 1), NumberStyles.None, CultureInfo.InvariantCulture, out uint initial) ||
+                !uint.TryParse(value.AsSpan(maximumAt + 1), NumberStyles.None, CultureInfo.InvariantCulture, out uint maximum))
+                throw new InvalidDataException(UiText.Get("Windows использует формат файла подкачки, который CoreShift не может изменить."));
+            string path = prefix[..initialAt].TrimEnd();
+            if ((!IsLocalFile(path) && !(path.Equals(AutomaticPath, StringComparison.OrdinalIgnoreCase) && initial == 0)) ||
+                maximum < initial || (initial == 0 && maximum > 0))
+                throw new InvalidDataException(UiText.Get("Windows использует конфигурацию файла подкачки, которую CoreShift не может изменить."));
+            configured.Add((entry, path, initial, maximum));
+        }
+
+        if (configured.Count > 1 && configured.Any(file => file.Path.Equals(AutomaticPath, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException(UiText.Get("Текущие автоматические расположения файлов подкачки не удалось определить."));
+        if (configured.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != configured.Count)
+            throw new InvalidDataException(UiText.Get("В параметрах Windows найдено несколько записей для одного файла подкачки."));
+        return configured;
     }
 
     internal static bool Change(uint initial, uint maximum, bool restore, string? expectedPath)
@@ -145,7 +169,7 @@ internal static class PagefileIncrease
             if (restore)
                 return UpdateConfiguration(settings, backups, current, null);
 
-            if (backups.GetValue(BackupName) is string)
+            if (backups.GetValue(BackupName) is not null)
                 throw new InvalidOperationException(UiText.Get("Сначала восстановите исходные параметры файла подкачки."));
             State state = ReadState(current, saved: false);
             if (state.Issue is not null)
@@ -170,10 +194,9 @@ internal static class PagefileIncrease
         if (!Same(current, expected))
             throw new InvalidOperationException(UiText.Get("Параметры файла подкачки изменились. Обновите состояние и повторите действие."));
 
-        string? saved = backups.GetValue(BackupName) as string;
         if (requested is not null)
         {
-            if (saved is not null)
+            if (backups.GetValue(BackupName) is not null)
                 throw new InvalidOperationException(UiText.Get("Сначала восстановите исходные параметры файла подкачки."));
             backups.SetValue(BackupName, JsonSerializer.Serialize(new SavedSettings(current, requested)), RegistryValueKind.String);
             backups.Flush();
@@ -181,13 +204,8 @@ internal static class PagefileIncrease
             return true;
         }
 
-        if (saved is null)
+        if (ReadBackup(backups) is not { } backup)
             return false;
-        SavedSettings backup;
-        try { backup = JsonSerializer.Deserialize<SavedSettings>(saved) ?? throw new InvalidDataException(UiText.Get("Резервная копия пуста.")); }
-        catch (JsonException ex) { throw new InvalidDataException(UiText.Get("Не удалось прочитать копию параметров файла подкачки."), ex); }
-        if (backup.Applied is not { Length: > 0 })
-            throw new InvalidDataException(UiText.Get("Резервная копия параметров файла подкачки повреждена."));
         if (Same(current, backup.Applied))
             WriteEntries(settings, backup.Original);
         else if (!Same(current, backup.Original))
@@ -196,7 +214,36 @@ internal static class PagefileIncrease
         return true;
     }
 
-    private static bool IsLocalFile(string path) => path.Length > 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+    internal static bool TryReadBackup(RegistryKey? backups, out string[]? original)
+    {
+        var backup = ReadBackup(backups);
+        original = backup?.Original;
+        return backup is not null;
+    }
+
+    private static SavedSettings? ReadBackup(RegistryKey? backups)
+    {
+        object? saved = backups?.GetValue(BackupName);
+        if (saved is null)
+            return null;
+        if (saved is not string json)
+            throw new InvalidDataException(UiText.Get("Резервная копия параметров файла подкачки повреждена."));
+        try
+        {
+            var backup = JsonSerializer.Deserialize<SavedSettings>(json)
+                ?? throw new InvalidDataException(UiText.Get("Резервная копия пуста."));
+            if (backup.Applied is not { Length: > 0 })
+                throw new InvalidDataException(UiText.Get("Резервная копия параметров файла подкачки повреждена."));
+            _ = ParseEntries(backup.Original);
+            _ = ParseEntries(backup.Applied);
+            return backup;
+        }
+        catch (JsonException ex) { throw new InvalidDataException(UiText.Get("Не удалось прочитать копию параметров файла подкачки."), ex); }
+    }
+
+    private static bool IsLocalFile(string path) => path.Length > 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\'
+        && path.AsSpan(3).IndexOfAny("\0\r\n<>:\"/|?*") < 0
+        && !path[3..].Split('\\').Any(part => part is "" or "." or "..");
 
     private static bool OnDrive(string path, string drive) => path.StartsWith(drive, StringComparison.OrdinalIgnoreCase);
 
@@ -217,6 +264,8 @@ internal static class PagefileIncrease
         else
             settings.SetValue(PagingFiles, entries, RegistryValueKind.MultiString);
         settings.Flush();
+        if (!Same(ReadEntries(settings), entries))
+            throw new InvalidOperationException(UiText.Get("Windows не подтвердила значение параметра. Резервная копия сохранена."));
     }
 
     private static bool Same(string[]? left, string[]? right) =>

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using SmartResourceDispatcher.Core;
@@ -15,9 +17,9 @@ public partial class MainWindow
     private bool changingSnapshotSelection;
     private SystemSnapshot? comparisonBaseline;
 
-    private sealed record ApplicationUsage(string Name, long WorkingSet);
+    private sealed record ApplicationUsage(string Name, long WorkingSet, string? ExecutableId = null, long? PrivateWorkingSet = null);
     private sealed record SystemSnapshot(DateTimeOffset CapturedAt, string Name, ulong RamUsed, ulong CommitUsed, ulong CommitReserve,
-        string? SystemVolume, ulong? FreeSpace, ApplicationUsage[] Applications)
+        string? SystemVolume, ulong? FreeSpace, ApplicationUsage[] Applications, int ApplicationIdentityVersion = 0)
     {
         public string Label
         {
@@ -29,7 +31,7 @@ public partial class MainWindow
             }
         }
     }
-    private sealed record SnapshotDifference(string Label, string Values, string Difference);
+    private sealed record SnapshotDifference(string Label, string Values, string Difference, string? ProcessName = null);
     private sealed record CapturedSnapshot(SystemSnapshot Point, SystemSnapshot[] History);
 
     private async Task LoadSnapshotsAsync()
@@ -133,7 +135,7 @@ public partial class MainWindow
         RenderSnapshotComparison();
     }
 
-    private SystemSnapshot[] ReadSavedSnapshots() => (localState.Read<SystemSnapshot[]>(SnapshotFile) ?? [])
+    private SystemSnapshot[] ReadSavedSnapshots() => (localState.Read<SystemSnapshot[]>(SnapshotFile, protect: true) ?? [])
         .Where(snapshot => snapshot is { Applications: not null }).OrderBy(snapshot => snapshot.CapturedAt).TakeLast(SnapshotLimit).ToArray();
 
     private CapturedSnapshot CaptureSnapshot(string name)
@@ -142,11 +144,10 @@ public partial class MainWindow
         SystemDrive? drive = null;
         try { drive = ReadSystemDrive(); }
         catch (Exception ex) when (IsSystemError(ex)) { Debug.WriteLine(ex); }
-        var applications = ReadProcessMemory().Values.GroupBy(process => process.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new ApplicationUsage(group.Key, group.Sum(process => process.Bytes))).ToArray();
+        var applications = ReadSnapshotApplications();
         var snapshot = new SystemSnapshot(DateTimeOffset.UtcNow, name,
             memory.Physical.TotalBytes - Math.Min(memory.Physical.AvailableBytes, memory.Physical.TotalBytes),
-            memory.Commit.CurrentBytes, memory.Commit.AvailableBytes, drive?.Name, drive?.FreeBytes, applications);
+            memory.Commit.CurrentBytes, memory.Commit.AvailableBytes, drive?.Name, drive?.FreeBytes, applications, ApplicationIdentityVersion: 1);
         using var mutex = new Mutex(false, @"Local\CoreShift.SnapshotStore");
         try
         {
@@ -157,11 +158,36 @@ public partial class MainWindow
         try
         {
             var saved = ReadSavedSnapshots().Append(snapshot).OrderBy(item => item.CapturedAt).TakeLast(SnapshotLimit).ToArray();
-            localState.Write(SnapshotFile, saved);
+            localState.Write(SnapshotFile, saved, protect: true);
             return new CapturedSnapshot(snapshot, saved);
         }
         finally { mutex.ReleaseMutex(); }
     }
+
+    private static ApplicationUsage[] ReadSnapshotApplications() => ProcessTelemetry.Read(processes =>
+    {
+        var samples = new List<ApplicationUsage>();
+        foreach (var process in processes)
+        {
+            if (process.Id <= 4)
+                continue;
+            try
+            {
+                // Preserve the same eligibility as the process memory list.
+                DateTime started = process.StartTime.ToUniversalTime();
+                string name = $"{process.ProcessName}.exe";
+                string? executable = null;
+                try { executable = process.MainModule?.FileName; }
+                catch (Exception ex) when (IsSystemError(ex)) { Debug.WriteLine(ex.Message); }
+                string? id = FocusSelection.Key(executable);
+                samples.Add(new ApplicationUsage(name, process.WorkingSet64, id, MemoryOptimizer.ReadPrivateWorkingSet(process.Id, started)));
+            }
+            catch (Exception ex) when (IsSystemError(ex)) { Debug.WriteLine(ex.Message); }
+        }
+        return samples.GroupBy(sample => (sample.ExecutableId, Name: sample.Name.ToUpperInvariant()))
+            .Select(group => new ApplicationUsage(group.First().Name, group.Sum(sample => sample.WorkingSet), group.Key.ExecutableId,
+                group.All(sample => sample.PrivateWorkingSet.HasValue) ? group.Sum(sample => sample.PrivateWorkingSet) : null)).ToArray();
+    });
 
     private void SetSnapshots(SystemSnapshot[] snapshots, bool selectLatest)
     {
@@ -208,7 +234,7 @@ public partial class MainWindow
         };
         report.AddRange(differences.Select(row => $"{row.Label}: {row.Values} ({row.Difference})"));
         if (SnapshotProcessRows.ItemsSource is IEnumerable<SnapshotDifference> apps)
-            report.AddRange(apps.Select(app => $"{app.Label}: {app.Difference}"));
+            report.AddRange(apps.Select(app => $"{app.Label} ({app.Values}): {app.Difference}"));
 
         SnapshotCopyStatus.Visibility = Visibility.Visible;
         try
@@ -263,14 +289,29 @@ public partial class MainWindow
             Compare("Свободно на диске Windows", sameVolume ? before.FreeSpace : null, sameVolume ? after.FreeSpace : null)
         };
 
-        var deltas = before.Applications.Select(item => (item.Name, Bytes: -item.WorkingSet))
-            .Concat(after.Applications.Select(item => (item.Name, Bytes: item.WorkingSet)))
-            .GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(group => (Name: group.Key, Delta: group.Sum(item => item.Bytes)))
+        bool byExecutable = before.ApplicationIdentityVersion > 0 && after.ApplicationIdentityVersion > 0;
+        var changes = before.Applications.Select(item => (Usage: item, Direction: -1))
+            .Concat(after.Applications.Select(item => (Usage: item, Direction: 1)))
+            .GroupBy(item => item.Usage.Name, StringComparer.OrdinalIgnoreCase);
+        var deltas = changes.SelectMany(group =>
+            {
+                bool identify = byExecutable && group.All(item => item.Usage.ExecutableId is not null);
+                var apps = group.GroupBy(item => identify ? item.Usage.ExecutableId : null)
+                    .OrderBy(app => app.Key, StringComparer.Ordinal).ToArray();
+                return apps.Select((app, index) =>
+                {
+                    bool usePrivate = app.All(item => item.Usage.PrivateWorkingSet.HasValue);
+                    long delta = app.Sum(item => item.Direction *
+                        (usePrivate ? item.Usage.PrivateWorkingSet.GetValueOrDefault() : item.Usage.WorkingSet));
+                    string label = apps.Length == 1 ? group.Key : $"{group.Key} ({index + 1})";
+                    return (Label: label, Name: group.Key, Delta: delta, UsePrivate: usePrivate);
+                });
+            })
             .Where(item => item.Delta != 0)
             .OrderByDescending(item => Math.Abs(item.Delta))
             .Take(8)
-            .Select(item => new SnapshotDifference(item.Name, "", FormatGrowth(item.Delta)))
+            .Select(item => new SnapshotDifference(item.Label,
+                UiText.Get(item.UsePrivate ? "Частный рабочий набор" : "Сумма рабочих наборов"), FormatGrowth(item.Delta), item.Name))
             .ToArray();
         SnapshotProcessRows.ItemsSource = deltas;
         SnapshotProcessHeading.Visibility = VisibleWhen(deltas.Length > 0);

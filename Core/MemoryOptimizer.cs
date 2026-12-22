@@ -6,6 +6,8 @@ namespace SmartResourceDispatcher.Core;
 
 internal static class MemoryOptimizer
 {
+    private const uint QueryLimitedInformation = 0x1000;
+
     internal static void TrimWorkingSet(int processId) => TrimWorkingSet(processId, null);
 
     internal static (ulong? BeforeBytes, ulong? AfterBytes) TrimWorkingSet(int processId, DateTime? expectedStartUtc)
@@ -13,9 +15,8 @@ internal static class MemoryOptimizer
         if (processId <= 4 || processId == Environment.ProcessId)
             throw new ArgumentException(UiText.Get("Укажите PID другого пользовательского процесса."));
 
-        const uint queryLimitedInformation = 0x1000;
         const uint setQuota = 0x0100;
-        using var handle = OpenProcess(queryLimitedInformation | setQuota, false, processId);
+        using var handle = OpenProcess(QueryLimitedInformation | setQuota, false, processId);
         if (handle.IsInvalid)
             throw new Win32Exception(Marshal.GetLastWin32Error());
 
@@ -37,6 +38,20 @@ internal static class MemoryOptimizer
         return (before, ReadWorkingSet(handle));
     }
 
+    internal static long? ReadPrivateWorkingSet(int processId, DateTime expectedStartUtc)
+    {
+        using var handle = OpenProcess(QueryLimitedInformation, false, processId);
+        if (handle.IsInvalid || !GetProcessTimes(handle, out long created, out _, out _, out _) ||
+            created != expectedStartUtc.ToFileTimeUtc())
+            return null;
+
+        uint size = (uint)Marshal.SizeOf<ExtendedProcessMemoryCounters>();
+        if (!GetExtendedProcessMemoryInfo(handle, out var memory, size) || memory.Basic.Size < size ||
+            memory.PrivateWorkingSetSize > memory.Basic.WorkingSetSize)
+            return null;
+        return (long)memory.PrivateWorkingSetSize;
+    }
+
     private static ulong? ReadWorkingSet(SafeProcessHandle handle)
     {
         uint size = (uint)Marshal.SizeOf<ProcessMemoryCounters>();
@@ -51,6 +66,14 @@ internal static class MemoryOptimizer
         public nuint QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedProcessMemoryCounters
+    {
+        public ProcessMemoryCounters Basic;
+        public nuint PrivateUsage, PrivateWorkingSetSize;
+        public ulong SharedCommitUsage;
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(
         uint access, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
@@ -63,6 +86,10 @@ internal static class MemoryOptimizer
     [DllImport("psapi.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessMemoryInfo(SafeProcessHandle process, out ProcessMemoryCounters counters, uint size);
+
+    [DllImport("psapi.dll", EntryPoint = "GetProcessMemoryInfo", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExtendedProcessMemoryInfo(SafeProcessHandle process, out ExtendedProcessMemoryCounters counters, uint size);
 
     [DllImport("psapi.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

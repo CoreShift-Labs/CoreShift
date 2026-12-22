@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using Microsoft.Win32;
 using SmartResourceDispatcher.Core;
@@ -10,7 +11,8 @@ namespace CoreShift.Desktop;
 
 public partial class MainWindow
 {
-    private sealed record SavedChange(string Name, string Detail, string ActionLabel, Action? Open);
+    private sealed record SavedChange(string Name, string Detail, string ActionLabel, Action? Open,
+        Func<Window, Task<(string Message, bool Error)?>>? Restore = null);
     private bool askedAboutInterruptedPowerPlan;
     private bool workingWithChanges;
 
@@ -100,29 +102,66 @@ public partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
             DockPanel.SetDock(closeButton, Dock.Bottom);
             shell.Children.Add(closeButton);
+            var status = ChangeText("");
+            AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+            DockPanel.SetDock(status, Dock.Bottom);
+            shell.Children.Add(status);
             var list = new StackPanel();
             shell.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list });
             Action? open = null;
-            if (changes.Count == 0)
-                list.Children.Add(ChangeText(UiText.Get("Нет изменений с сохранённой копией.")));
-            foreach (var item in changes)
+
+            void ShowChanges(List<SavedChange> items)
             {
-                var content = new StackPanel();
-                content.Children.Add(new TextBlock { Text = item.Name, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-                if (item.Detail.Length > 0)
-                    content.Children.Add(ChangeText(item.Detail));
-                if (item.Open is { } route)
+                list.Children.Clear();
+                if (items.Count == 0)
+                    list.Children.Add(ChangeText(UiText.Get("Нет изменений с сохранённой копией.")));
+                foreach (var item in items)
                 {
-                    var button = new Button { Content = item.ActionLabel, Margin = new Thickness(0, 8, 0, 0),
-                        HorizontalAlignment = HorizontalAlignment.Left };
-                    button.Click += (_, _) => { open = route; dialog.Close(); };
-                    content.Children.Add(button);
+                    var content = new StackPanel();
+                    content.Children.Add(new TextBlock { Text = item.Name, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+                    if (item.Detail.Length > 0)
+                        content.Children.Add(ChangeText(item.Detail));
+                    if (item.Open is not null || item.Restore is not null)
+                    {
+                        var button = new Button { Content = item.ActionLabel, Margin = new Thickness(0, 8, 0, 0),
+                            HorizontalAlignment = HorizontalAlignment.Left };
+                        button.Click += async (_, _) =>
+                        {
+                            if (item.Restore is not { } restore)
+                            {
+                                open = item.Open;
+                                dialog.Close();
+                                return;
+                            }
+
+                            try
+                            {
+                                list.IsEnabled = false;
+                                var outcome = await restore(dialog);
+                                if (outcome is not { } result || !dialog.IsLoaded || closing)
+                                    return;
+                                SetStatus(status, result.Message, result.Error);
+                                var updated = await RunInBackground(ReadMyChanges);
+                                if (dialog.IsLoaded && !closing)
+                                    ShowChanges(updated);
+                            }
+                            catch (Exception ex) when (IsSystemError(ex))
+                            {
+                                if (dialog.IsLoaded && !closing)
+                                    SetStatus(status, ex.Message, error: true);
+                            }
+                            finally { list.IsEnabled = true; }
+                        };
+                        content.Children.Add(button);
+                    }
+                    var tile = new Border { Child = content, Padding = new Thickness(12), Margin = new Thickness(0, 0, 8, 8),
+                        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
+                    tile.SetResourceReference(Border.BorderBrushProperty, "Line");
+                    list.Children.Add(tile);
                 }
-                var tile = new Border { Child = content, Padding = new Thickness(12), Margin = new Thickness(0, 0, 8, 8),
-                    BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
-                tile.SetResourceReference(Border.BorderBrushProperty, "Line");
-                list.Children.Add(tile);
             }
+
+            ShowChanges(changes);
             dialog.ShowDialog();
             if (!closing)
                 open?.Invoke();
@@ -133,6 +172,17 @@ public partial class MainWindow
                 MessageBox.Show(this, ex.Message, UiText.Get("Мои изменения"), MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally { workingWithChanges = false; }
+    }
+
+    private async Task<(string Message, bool Error)?> ConfirmWindowEffectsRestoreAsync(Window owner)
+    {
+        var confirm = new ConfirmDialog(UiText.Get("Восстановить визуальные эффекты?"),
+            UiText.Get("CoreShift вернёт сохранённые значения для визуальных эффектов, которые он отключил."),
+            UiText.Get("Восстановить")) { Owner = owner };
+        if (confirm.ShowDialog() != true || closing)
+            return null;
+
+        return await ChangeWindowEffectsAsync(restore: true);
     }
 
     private static TextBlock ChangeText(string text)
@@ -165,7 +215,8 @@ public partial class MainWindow
         void Inspect(string name, Action action)
         {
             try { action(); }
-            catch (Exception ex) when (IsSystemError(ex) || AppPreferences.IsFileError(ex) || ex is FormatException or OverflowException or KeyNotFoundException)
+            catch (Exception ex) when (IsSystemError(ex) || AppPreferences.IsFileError(ex) ||
+                ex is JsonException or FormatException or OverflowException or KeyNotFoundException)
             {
                 changes.Add(new(UiText.Get(name), unavailable + " " + ex.Message, "", null));
             }
@@ -181,15 +232,13 @@ public partial class MainWindow
             Inspect(tweak.Name, () =>
             {
                 var backups = tweak.Hive == RegistryHive.LocalMachine ? machineBackups : userBackups;
-                if (backups?.GetValue(tweak.Id) is not string saved)
+                if (TweaksEngine.ReadBackup(backups, tweak) is not { } saved)
                     return;
                 int? displayed = TweaksEngine.ReadSetting(tweak).Current;
-                string raw = saved.Split('|', 2)[0];
-                int? original = raw == "absent" ? null : int.Parse(raw, CultureInfo.InvariantCulture);
                 string Format(int? value) =>
                     on.HasValue && value == on ? UiText.Get("Включено")
                     : on.HasValue && value == 1 - on ? UiText.Get("Отключено") : RegValue(value);
-                changes.Add(new(UiText.Get(tweak.Name), Values(Format(original), Format(displayed)), section, route));
+                changes.Add(new(UiText.Get(tweak.Name), Values(Format(saved.Original), Format(displayed)), section, route));
             });
         }
 
@@ -219,12 +268,10 @@ public partial class MainWindow
 
         Inspect("Файл подкачки", () =>
         {
-            if (machineBackups?.GetValue("pagefile-increase") is not string saved)
+            if (!PagefileIncrease.TryReadBackup(machineBackups, out var original))
                 return;
-            using var backup = JsonDocument.Parse(saved);
             using var settings = machine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
             string[]? current = settings?.GetValue("PagingFiles") as string[];
-            string[]? original = backup.RootElement.GetProperty("Original").Deserialize<string[]>();
             string Format(string[]? entries) => entries is { Length: > 0 }
                 ? string.Join(", ", entries.Select(FormatPagefileEntry)) : UiText.Get("Не задано");
             changes.Add(new(UiText.Get("Файл подкачки"), Values(Format(original), Format(current)),
@@ -241,7 +288,7 @@ public partial class MainWindow
             changes.Add(new(UiText.Get("Визуальные эффекты"), Values(
                 string.Format(CultureInfo.CurrentCulture, UiText.Get("Включено групп анимации: {0} из 4"), animations),
                 UiText.Get(state.Optimized ? "Эффекты отключены" : "Эффекты настроены в Windows")),
-                section, () => Route(PersonalizationNav, WindowEffectsCard)));
+                UiText.Get("Восстановить"), null, ConfirmWindowEffectsRestoreAsync));
         });
         Inspect("Обои рабочего стола", () =>
         {

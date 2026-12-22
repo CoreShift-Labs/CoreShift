@@ -1,8 +1,11 @@
 import { child, make, named, text } from "./dom.js";
 
-export function createControlRenderer(onControl) {
+export function createControlRenderer(send) {
+  const onControl = (value, id) => send("control", value, id);
   const fields = new WeakMap();
   const chartCache = new WeakMap();
+  const cleanRowHeight = 32;
+  const cleanOverscan = 8;
 
   function render(parent, nodes = [], accent) {
     const before = new Map(Array.from(parent.children, item => [item.dataset.key, item]));
@@ -23,13 +26,36 @@ export function createControlRenderer(onControl) {
 
   function createNode(node) {
     const tags = { button: "button", input: "input", label: "div", select: "select", output: "pre",
-      switch: "label", radio: "label", chart: "canvas", progress: "progress" };
+      switch: "label", radio: "label", chart: "canvas", progress: "progress", "clean-file": "label" };
     const heading = node.kind === "text" && { title: "h1", heading: "h2" }[node.style];
     const hasSamples = node.kind === "select" && ["ThemePicker", "PalettePicker"].includes(node.name);
     const element = make(hasSamples ? "div" : tags[node.kind] || heading || "div", hasSamples ? "sample-picker" : "node-" + node.kind);
     element.dataset.key = node.id;
     element.dataset.kind = node.kind;
     switch (node.kind) {
+      case "clean-files":
+        element.tabIndex = 0;
+        element.setAttribute("role", "region");
+        child(child(element, "div", "clean-spacer"), "div", "clean-window");
+        element.onscroll = () => {
+          const top = Math.floor(element.scrollTop / cleanRowHeight);
+          const end = Math.ceil((element.scrollTop + element.clientHeight) / cleanRowHeight);
+          const { start, length, count, revision, requested } = element.cleanWindow;
+          if (top >= start && end <= start + length) return;
+          const next = Math.min(Math.max(0, count - length), Math.max(0, top - cleanOverscan));
+          if (requested === next) return;
+          element.cleanWindow.requested = next;
+          send("cleanWindow", next, revision);
+        };
+        break;
+      case "clean-file": {
+        const toggle = child(element, "input");
+        toggle.type = "checkbox";
+        toggle.onchange = () => send("cleanInclude", toggle.checked, node.id);
+        child(element, "span", "clean-path");
+        child(element, "span", "clean-size");
+        break;
+      }
       case "button":
         element.onclick = () => onControl(null, node.id);
         break;
@@ -99,6 +125,32 @@ export function createControlRenderer(onControl) {
       element.style.maxHeight = `${Math.min(node.height, 430)}px`;
     }
     switch (node.kind) {
+      case "clean-files": {
+        const revision = String(node.value || 0);
+        const count = node.maximum;
+        const start = node.index || 0;
+        const rows = node.children || [];
+        const changedScan = element.cleanWindow?.revision !== revision;
+        element.cleanWindow = { revision, count, start, length: rows.length, requested: start };
+        element.style.maxHeight = `${node.height || 290}px`;
+        const spacer = element.firstElementChild;
+        spacer.style.height = `${count * cleanRowHeight}px`;
+        const window = spacer.firstElementChild;
+        window.style.top = `${start * cleanRowHeight}px`;
+        if (changedScan) element.scrollTop = 0;
+        render(window, rows, accent);
+        return;
+      }
+      case "clean-file": {
+        const [toggle, path, size] = element.children;
+        toggle.checked = Boolean(node.checked);
+        toggle.disabled = Boolean(node.disabled);
+        named(toggle, node.text);
+        text(path, node.text);
+        text(size, node.label);
+        element.title = node.text;
+        return;
+      }
       case "button":
         text(element, node.text);
         element.disabled = Boolean(node.disabled);

@@ -15,7 +15,6 @@ public partial class MainWindow
 
     private ComponentInventory? componentInventory;
     private bool readingComponents;
-
     private async void RefreshComponentsClick(object sender, RoutedEventArgs e)
     {
         await RefreshComponentsAsync();
@@ -77,7 +76,7 @@ public partial class MainWindow
             network?.Name, network?.Speed, ac, battery, ReadBoardDrives());
     }
 
-    private static (float? Load, float? Temperature) ReadDashboardGpu(string gpuName)
+    private (float? Load, float? Temperature) ReadDashboardGpu(string gpuName)
     {
         (float? Load, float? Temperature) reading = default;
         var computer = new Computer { IsGpuEnabled = true };

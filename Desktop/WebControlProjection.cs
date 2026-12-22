@@ -24,19 +24,30 @@ internal sealed class WebControlProjection(Window owner, WebControlProjection.Pr
 
     private sealed record ItemView(long Id, FrameworkElement? Content);
     private readonly ConditionalWeakTable<ItemsControl, ConditionalWeakTable<object, ItemView>> views = new();
-    private readonly Dictionary<string, Action<JsonElement>> commands = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, Action<JsonElement>>> sections = new(StringComparer.Ordinal);
+    private Dictionary<string, Action<JsonElement>> commands = new(StringComparer.Ordinal);
     private long nextItemId;
 
-    internal void Begin() => commands.Clear();
+    internal void Begin(string section = "body")
+    {
+        if (!sections.TryGetValue(section, out var existing))
+            sections[section] = existing = new(StringComparer.Ordinal);
+        commands = existing;
+        commands.Clear();
+    }
 
     internal void Register(string id, Action action) => commands[id] = _ => action();
 
     internal bool Invoke(string id, JsonElement value)
     {
-        if (!commands.TryGetValue(id, out var command))
-            return false;
-        command(value);
-        return true;
+        foreach (var section in sections.Values)
+        {
+            if (!section.TryGetValue(id, out var command))
+                continue;
+            command(value);
+            return true;
+        }
+        return false;
     }
 
     internal WebNode[] Project(string id, params object?[] elements) => Content(id, elements, true);

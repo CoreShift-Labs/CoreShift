@@ -70,12 +70,12 @@ public partial class MainWindow
             !state.Accepts(initial, maximum))
         {
             PagefileTweakStatus.Visibility = Visibility.Visible;
-            SetStatus(PagefileTweakStatus, UiText.Format($"Начальный размер должен быть в пределах {state.Minimum:N0}–{state.Capacity:N0} МБ. Максимум берётся не ниже начального размера и ранее заданного максимума ({file.Maximum:N0} МБ), верхняя граница — {state.AllowedMaximum:N0} МБ."), error: true);
+            SetStatus(PagefileTweakStatus, UiText.Format($"Начальный размер: {state.Minimum:N0}–{state.Capacity:N0} МБ. Максимальный: не ниже начального размера и {state.MinimumMaximum:N0} МБ, не выше {state.Capacity:N0} МБ."), error: true);
             return;
         }
 
         if (Confirm(UiText.Get("Увеличение файла подкачки"), UiText.Format($"Для {file.Path} будет задан размер от {initial:N0} до {maximum:N0} МБ. ") +
-                UiText.Get("Убедитесь, что на диске останется место для приложений и обновлений. Изменения вступят в силу после перезагрузки Windows."), UiText.Get("Применить")))
+                UiText.Get("При расчёте оставлено 2 ГБ свободного места. Изменения вступят в силу после перезагрузки Windows."), UiText.Get("Применить")))
             await ChangePagefileAsync(initial, maximum, restore: false, file.Path);
     }
 
@@ -150,10 +150,10 @@ public partial class MainWindow
 
     private async void RestoreWindowEffectsClick(object sender, RoutedEventArgs e) => await ChangeWindowEffectsAsync(restore: true);
 
-    private async Task ChangeWindowEffectsAsync(bool restore)
+    private async Task<(string Message, bool Error)> ChangeWindowEffectsAsync(bool restore)
     {
         if (workingWithWindowEffects)
-            return;
+            return (UiText.Get("Другая операция с визуальными эффектами ещё выполняется."), true);
 
         workingWithWindowEffects = true;
         SetWindowEffectsControls(false, false);
@@ -162,17 +162,20 @@ public partial class MainWindow
         try
         {
             bool changed = await RunInBackground(() => WindowEffects.Change(restore));
-            SetStatus(WindowEffectsStatus, (restore, changed) switch
+            string message = (restore, changed) switch
             {
                 (false, true) => UiText.Get("Визуальные эффекты отключены."),
                 (true, true) => UiText.Get("Исходные визуальные параметры восстановлены."),
                 (true, false) => UiText.Get("Сохранённые настройки отсутствуют."),
                 _ => UiText.Get("Эффекты уже отключены.")
-            });
+            };
+            SetStatus(WindowEffectsStatus, message);
+            return (message, false);
         }
         catch (Exception ex) when (IsSystemError(ex))
         {
             SetStatus(WindowEffectsStatus, ex.Message, error: true);
+            return (ex.Message, true);
         }
         finally
         {

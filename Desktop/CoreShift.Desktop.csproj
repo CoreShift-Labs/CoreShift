@@ -11,6 +11,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="UpdatePublisherSha256" Value="$(UpdatePublisherSha256)" Condition="'$(UpdatePublisherSha256)' != ''" />
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
@@ -28,6 +29,8 @@
   </ItemGroup>
   <Target Name="ConfigureDesktopBundle" BeforeTargets="_ComputeFilesToBundle">
     <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+          Condition="'%(ResolvedFileToPublish.Extension)' == '.xml' and $([System.String]::Copy('%(ResolvedFileToPublish.Filename)').StartsWith('Microsoft.Web.WebView2.'))" />
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
           Condition="'%(ResolvedFileToPublish.RelativePath)' == 'SmartResourceDispatcher.runtimeconfig.json'
                   or '%(ResolvedFileToPublish.RelativePath)' == 'SmartResourceDispatcher.deps.json'

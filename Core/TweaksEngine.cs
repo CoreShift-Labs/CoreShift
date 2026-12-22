@@ -256,7 +256,7 @@ internal static class TweaksEngine
     {
         using var hive = OpenHive(tweak.Hive);
         using var backups = hive.OpenSubKey(BackupPath);
-        return (ReadDword(hive, tweak), backups?.GetValue(tweak.Id) is string);
+        return (ReadDword(hive, tweak), backups?.GetValue(tweak.Id) is not null);
     }
 
     internal static string DescribeState(WindowsTweak tweak)
@@ -309,35 +309,20 @@ internal static class TweaksEngine
     internal static bool Change(RegistryKey hive, WindowsTweak tweak, string backupPath, bool restore)
     {
         using var backups = hive.OpenSubKey(backupPath, writable: true);
-        string? backup = backups?.GetValue(tweak.Id) as string;
+        var backup = ReadBackup(backups, tweak);
         if (restore && backup is null)
             return false;
 
         int? current = ReadDword(hive, tweak);
-        string? originalValue = backup;
-        int appliedValue = tweak.AppliedValue;
-        int? previousAppliedValue = null;
+        if (!restore && tweak.Id is ("windows-uac" or "explorer-smartscreen") && tweak.AppliedValue != 1)
+            throw new InvalidOperationException(UiText.Get("Отключение защиты недоступно."));
         if (tweak.Configurable && !restore && (tweak.AppliedValue < tweak.MinimumValue || tweak.AppliedValue > tweak.MaximumValue ||
             tweak.Id == "telemetry" && tweak.AppliedValue == 2))
             throw new ArgumentOutOfRangeException(nameof(tweak), tweak.Id == "telemetry"
                 ? UiText.Get("Выберите поддерживаемый уровень диагностики.") : UiText.Get("Укажите лимит от 1 до 100%."));
-        if (tweak.Configurable && backup is not null)
-        {
-            string[] values = backup.Split('|');
-            if (values.Length == 1 && tweak.Id == "telemetry")
-                appliedValue = 0;
-            else if (values.Length is < 2 or > 3)
-                throw new InvalidDataException(UiText.Get("Сохранённое значение твика повреждено."));
-            else
-                appliedValue = int.Parse(values[1], CultureInfo.InvariantCulture);
-            originalValue = values[0];
-            if (values.Length == 3)
-                previousAppliedValue = int.Parse(values[2], CultureInfo.InvariantCulture);
-        }
-
-        int? original = originalValue is null or "absent" ? null : int.Parse(originalValue, CultureInfo.InvariantCulture);
-        if (backup is not null && current != original && current != appliedValue &&
-            (!previousAppliedValue.HasValue || current != previousAppliedValue))
+        int? original = backup?.Original;
+        if (backup is not null && current != original && current != backup.Applied &&
+            (!backup.PreviousApplied.HasValue || current != backup.PreviousApplied))
             throw new InvalidOperationException(UiText.Get("Значение политики изменилось извне. Сохранённое значение оставлено для проверки."));
 
         if (restore)
@@ -354,7 +339,7 @@ internal static class TweaksEngine
         if (tweak.Configurable)
         {
             using var backupKey = hive.CreateSubKey(backupPath);
-            string savedOriginal = originalValue ?? (current?.ToString(CultureInfo.InvariantCulture) ?? "absent");
+            string savedOriginal = (backup is null ? current : original)?.ToString(CultureInfo.InvariantCulture) ?? "absent";
             string saved = savedOriginal + "|" + tweak.AppliedValue.ToString(CultureInfo.InvariantCulture);
             // Preserve the previous setting until writing the new limit has succeeded.
             string pending = backup is not null && current is { } previous && current != original
@@ -379,6 +364,40 @@ internal static class TweaksEngine
         return true;
     }
 
+    internal sealed record SavedTweak(int? Original, int Applied, int? PreviousApplied = null);
+
+    internal static SavedTweak? ReadBackup(RegistryKey? backups, WindowsTweak tweak)
+    {
+        object? value = backups?.GetValue(tweak.Id);
+        if (value is null)
+            return null;
+        if (value is not string saved)
+            throw InvalidBackup();
+
+        int? Original(string text) => text == "absent" ? null : ParseBackupDword(text);
+        if (!tweak.Configurable)
+            return new SavedTweak(Original(saved), tweak.AppliedValue);
+
+        string[] fields = saved.Split('|');
+        if (fields.Length == 1 && tweak.Id == "telemetry")
+            return new SavedTweak(Original(fields[0]), 0);
+        if (fields.Length is < 2 or > 3)
+            throw InvalidBackup();
+        int Applied(string text)
+        {
+            int result = ParseBackupDword(text);
+            if (result < tweak.MinimumValue || result > tweak.MaximumValue || tweak.Id == "telemetry" && result == 2)
+                throw InvalidBackup();
+            return result;
+        }
+        return new SavedTweak(Original(fields[0]), Applied(fields[1]), fields.Length == 3 ? Applied(fields[2]) : null);
+    }
+
+    private static int ParseBackupDword(string value) => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+        ? parsed : throw InvalidBackup();
+
+    private static InvalidDataException InvalidBackup() => new(UiText.Get("Сохранённое значение твика повреждено."));
+
     private static RegistryKey OpenHive(RegistryHive hive) =>
         RegistryKey.OpenBaseKey(hive, Environment.Is64BitOperatingSystem ? RegistryView.Registry64 : RegistryView.Default);
 
@@ -401,5 +420,7 @@ internal static class TweaksEngine
         else
             key?.DeleteValue(tweak.ValueName, throwOnMissingValue: false);
         key?.Flush();
+        if (ReadDword(hive, tweak) != value)
+            throw new InvalidOperationException(UiText.Get("Windows не подтвердила значение параметра. Резервная копия сохранена."));
     }
 }

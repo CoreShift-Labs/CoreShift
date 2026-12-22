@@ -22,8 +22,7 @@ public partial class MainWindow
     private sealed record SystemDrive(string Name, ulong FreeBytes, ulong TotalBytes);
     private sealed record CpuTimes(ulong Idle, ulong Kernel, ulong User);
 
-    private readonly Queue<double> cpuHistory = new();
-    private readonly Queue<double> ramHistory = new();
+    private readonly LoadTimeline timeline = new();
     private CpuTimes? previousCpuTimes;
 
     internal bool IsLightTheme => lightTheme;
@@ -37,7 +36,9 @@ public partial class MainWindow
     private void InitializeWorkspace()
     {
         HostNameText.Text = Environment.MachineName;
-        boardRequested = preferences.OpenBoardIn3D;
+        ComponentWindows.Text = UiText.Format($"Windows · сборка {Environment.OSVersion.Version.Build}");
+        hasFocusGroup = ReadFocusGroup().Length != 0;
+        BoardDrawer.IsExpanded = boardRequested = preferences.OpenBoardIn3D;
         UpdateBoardReadings();
         UpdateBoardView();
         if (NeedsStandaloneNetFramework)
@@ -55,7 +56,7 @@ public partial class MainWindow
             (next.CompareFocusByDefault != preferences.CompareFocusByDefault || next.UsePowerPlanByDefault != preferences.UsePowerPlanByDefault);
         bool refreshSensors = next.ShowHardwareSensors && !preferences.ShowHardwareSensors;
         if (next.OpenBoardIn3D != preferences.OpenBoardIn3D)
-            boardRequested = next.OpenBoardIn3D;
+            BoardDrawer.IsExpanded = boardRequested = next.OpenBoardIn3D;
         preferences = next;
         ApplyWorkspacePreferences(chooseDefaults);
         UpdateAppearance();
@@ -65,13 +66,16 @@ public partial class MainWindow
 
     private void ApplyWorkspacePreferences(bool chooseDefaults = true)
     {
+        string close = preferences.CloseToTray ? "UI:Свернуть в трей" : "UI:Закрыть";
+        WindowCloseButton.SetResourceReference(FrameworkElement.ToolTipProperty, close);
+        WindowCloseButton.SetResourceReference(System.Windows.Automation.AutomationProperties.NameProperty, close);
         var interval = TimeSpan.FromSeconds(preferences.OverviewInterval);
         if (overviewTimer.Interval != interval)
         {
             overviewTimer.Interval = interval;
             ClearOverviewTrends();
         }
-        if (initialized && AppUpdater.IsInstalledCopy())
+        if (initialized && AppUpdater.IsInstalledCopy() && UpdatePublisher.IsConfigured)
             updateTimer.IsEnabled = preferences.CheckUpdatesAutomatically;
 
         if (chooseDefaults)
@@ -105,7 +109,8 @@ public partial class MainWindow
 
     private void UpdateAppearance()
     {
-        StopDashboardEffects();
+        StopBoardFan();
+        boardViewport?.StopEffects();
         webChromeData = null;
         lightTheme = AppAppearance.Apply(preferences);
         ApplyWindowMaterial();
@@ -119,6 +124,7 @@ public partial class MainWindow
             SetMemory(overview.Memory, overview.Commit);
             SetPagefiles(overview.Pagefiles);
             SetOverviewStatus(overview.HasErrors);
+            RenderAdvice(overview);
         }
         RenderMemorySession();
         RenderSnapshotComparison();
@@ -127,6 +133,7 @@ public partial class MainWindow
         UpdateBoardView();
         RenderFocusComparison();
         RenderFocusSignal(updateTargets: true);
+        SendWebState(WebParts.All);
     }
 
     private void SetOverviewStatus(bool hasErrors)
@@ -137,7 +144,7 @@ public partial class MainWindow
         if (RefreshStatus.Text != message)
         {
             RefreshStatus.Text = message;
-            RefreshStatus.SetResourceReference(TextBlock.ForegroundProperty, hasErrors ? "Warning" : "Text");
+            RefreshStatus.SetResourceReference(TextBlock.ForegroundProperty, hasErrors ? "Warning" : "Muted");
         }
     }
 
@@ -186,7 +193,7 @@ public partial class MainWindow
         if (webReady)
         {
             webSettings ??= new SettingsWindow(this, preferences, projected: true);
-            SendWebState();
+            SendWebState(WebParts.Settings);
             return;
         }
         if (settingsWindow is { } existing)
@@ -396,75 +403,21 @@ public partial class MainWindow
         SetChanged(ComponentUptime, uptime.Days > 0
             ? UiText.Format($"{uptime:%d} д {uptime:hh} ч {uptime:mm} мин")
             : UiText.Format($"{uptime:%h} ч {uptime:mm} мин"));
+        double? rate = null;
         if (snapshot.Cpu is { } reading && previousCpuTimes is { } previous &&
             reading.Kernel >= previous.Kernel && reading.User >= previous.User && reading.Idle >= previous.Idle)
         {
             ulong total = reading.Kernel - previous.Kernel + reading.User - previous.User;
             if (total > 0)
-            {
-                double rate = 100d * (total - Math.Min(total, reading.Idle - previous.Idle)) / total;
-                SetChanged(CpuLoadText, $"{rate:0}%");
-                AddTrendSample(cpuHistory, rate);
-                DrawTrend(cpuHistory, CpuTrendPlot, CpuTrendLine);
-            }
+                rate = 100d * (total - Math.Min(total, reading.Idle - previous.Idle)) / total;
         }
-        else
-            SetChanged(CpuLoadText, "—");
         previousCpuTimes = snapshot.Cpu;
-        if (snapshot.Memory is { TotalBytes: > 0 } memory)
-        {
-            AddTrendSample(ramHistory, 100d * Math.Max(0, 1d - (double)memory.AvailableBytes / memory.TotalBytes));
-            DrawTrend(ramHistory, RamTrendPlot, RamTrendLine);
-        }
-        UpdateBoardReadings();
-    }
-
-    private void CpuTrendSizeChanged(object sender, SizeChangedEventArgs e) => DrawTrend(cpuHistory, CpuTrendPlot, CpuTrendLine);
-    private void RamTrendSizeChanged(object sender, SizeChangedEventArgs e) => DrawTrend(ramHistory, RamTrendPlot, RamTrendLine);
-
-    private void AddTrendSample(Queue<double> history, double value)
-    {
-        history.Enqueue(value);
-        if (history.Count > 60 / preferences.OverviewInterval)
-            history.Dequeue();
-    }
-
-    private void ClearOverviewTrends()
-    {
-        if (cpuHistory.Count == 0 && ramHistory.Count == 0 && previousCpuTimes is null)
-            return;
-        cpuHistory.Clear();
-        ramHistory.Clear();
-        previousCpuTimes = null;
-        CpuTrendLine.Data = null;
-        RamTrendLine.Data = null;
-    }
-
-    private void DrawTrend(Queue<double> history, Canvas? plot, System.Windows.Shapes.Path? line)
-    {
-        if (webReady)
-            return;
-        if (line is null || plot is null || history.Count == 0)
-            return;
-
-        var geometry = new StreamGeometry();
-        using (var renderer = geometry.Open())
-        {
-            int index = 0;
-            double step = plot.ActualWidth / Math.Max(1, history.Count - 1);
-            double height = Math.Max(0, plot.ActualHeight - 2);
-            foreach (double value in history)
-            {
-                var point = new Point(index * step, (1 - value / 100) * height + 1);
-                if (index == 0)
-                    renderer.BeginFigure(point, false, false);
-                else
-                    renderer.LineTo(point, true, false);
-                index++;
-            }
-        }
-        geometry.Freeze();
-        line.Data = geometry;
+        timeline.Add(Environment.TickCount64, rate, snapshot.Memory);
+        SetChanged(CpuLoadText, timeline.LatestCpu is { } current ? $"{current:0}%" : "—");
+        RenderAdvice(snapshot);
+        DrawTrends();
+        if (BoardDrawer.IsExpanded || webReady)
+            UpdateBoardReadings();
     }
 
     [DllImport("kernel32.dll")]

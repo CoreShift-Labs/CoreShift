@@ -425,29 +425,55 @@ public partial class MainWindow
 
     private void FocusFpsChanged(object sender, TextChangedEventArgs e)
     {
-        if (!updatingFocusInputs)
-        {
-            if (ReferenceEquals(sender, BaselineFps))
-                baselineTiming = null;
-            else if (ReferenceEquals(sender, OptimizedFps))
-                optimizedTiming = null;
-        }
+        if (updatingFocusInputs)
+            return;
+        if (ReferenceEquals(sender, BaselineFps))
+            baselineTiming = null;
+        else if (ReferenceEquals(sender, OptimizedFps))
+            optimizedTiming = null;
         UpdateFocusFps();
+    }
+
+    private (FrameTimingSummary? Before, FrameTimingSummary? After, bool AllowDelta, string? Warning) CurrentFocusTimings()
+    {
+        if (baselineTiming is not { } before || optimizedTiming is not { } after)
+        {
+            if ((baselineTiming ?? optimizedTiming) is not null && ReadFps(BaselineFps.Text).HasValue && ReadFps(OptimizedFps.Text).HasValue)
+                return (baselineTiming, optimizedTiming, false, UiText.Get("Нет дельты: CSV нельзя сравнить с FPS, введённым вручную."));
+            return (baselineTiming, optimizedTiming, true, null);
+        }
+
+        var match = FrameTimingCsv.Match(before, after);
+        string? warning = match.Issue switch
+        {
+            FrameComparisonIssue.Metric => UiText.Get("Нет дельты: у замеров разные или неизвестные метрики CSV."),
+            FrameComparisonIssue.Application => UiText.Get("Нет дельты: в CSV указаны разные приложения."),
+            FrameComparisonIssue.Duration => UiText.Get("Нет дельты: длительность замеров заметно отличается."),
+            _ => null
+        };
+        return (match.Before, match.After, match.Issue == FrameComparisonIssue.None, warning);
     }
 
     private string[] FrameTimingLines()
     {
         var lines = new List<string>(3);
-        AddTiming(baselineTiming, UiText.Get("Без профиля"));
-        AddTiming(optimizedTiming, UiText.Get("С профилем"));
-        if (baselineTiming is { } before && optimizedTiming is { } after)
+        var timings = CurrentFocusTimings();
+        AddTiming(timings.Before, UiText.Get("Без профиля"));
+        AddTiming(timings.After, UiText.Get("С профилем"));
+        if (timings.Warning is { } warning)
+            lines.Add(warning);
+        else if (timings.Before is { } before && timings.After is { } after)
             lines.Add(UiText.Format($"Изменение P95: {after.P95Milliseconds - before.P95Milliseconds:+0.00;-0.00;0.00} мс (меньше — лучше)."));
         return lines.ToArray();
 
         void AddTiming(FrameTimingSummary? timing, string phase)
         {
             if (timing is { } sample)
-                lines.Add(UiText.Format($"{phase}: {sample.FrameCount:N0} кадров · {sample.DurationSeconds:0.0} с · медиана {sample.MedianMilliseconds:0.00} мс · P95 {sample.P95Milliseconds:0.00} мс"));
+            {
+                string source = sample.Metric == FrameTimingMetric.Unknown ? UiText.Get("Источник метрики неизвестен") : sample.Metric.ToString();
+                lines.Add(UiText.Format($"{phase}: {sample.FrameCount:N0} кадров · {sample.DurationSeconds:0.0} с · медиана {sample.MedianMilliseconds:0.00} мс · P95 {sample.P95Milliseconds:0.00} мс") +
+                    $" · {source}");
+            }
         }
     }
 
@@ -455,8 +481,21 @@ public partial class MainWindow
     {
         if (FocusFpsDelta is null || SaveFpsButton is null)
             return;
-        double? before = baselineTiming?.AverageFps ?? ReadFps(BaselineFps.Text);
-        double? after = optimizedTiming?.AverageFps ?? ReadFps(OptimizedFps.Text);
+        var timings = CurrentFocusTimings();
+        double? before = timings.Before?.AverageFps ?? ReadFps(BaselineFps.Text);
+        double? after = timings.After?.AverageFps ?? ReadFps(OptimizedFps.Text);
+        if (!updatingFocusInputs)
+        {
+            updatingFocusInputs = true;
+            try
+            {
+                if (timings.Before is { } left)
+                    BaselineFps.Text = left.AverageFps.ToString("0.###", CultureInfo.CurrentCulture);
+                if (timings.After is { } right)
+                    OptimizedFps.Text = right.AverageFps.ToString("0.###", CultureInfo.CurrentCulture);
+            }
+            finally { updatingFocusInputs = false; }
+        }
         if (importBaselineTiming is not null && importOptimizedTiming is not null &&
             frameTimingHint is not null && frameTimingComparison is not null)
         {
@@ -474,7 +513,7 @@ public partial class MainWindow
             frameTimingComparison.Visibility = VisibleWhen(lines.Length > 0);
             SaveFpsButton.Content = UiText.Get("Сохранить замеры");
         }
-        FocusFpsDelta.Text = before is { } baseline && after is { } optimized
+        FocusFpsDelta.Text = timings.AllowDelta && before is { } baseline && after is { } optimized
             ? UiText.Format($"Изменение FPS: {(optimized / baseline - 1) * 100:+0.0;-0.0;0.0}%") : "";
         SaveFpsButton.Visibility = VisibleWhen(preferences.SaveFocusReports);
         SaveFpsButton.IsEnabled = (before.HasValue || after.HasValue || displayedFocusReport is { BeforeFps: not null } or { AfterFps: not null }) &&
@@ -489,10 +528,11 @@ public partial class MainWindow
             displayedFocusReport is not { } report || !SaveFpsButton.IsEnabled)
             return;
 
+        var timings = CurrentFocusTimings();
         var updated = report with
         {
-            BeforeFps = baselineTiming?.AverageFps ?? ReadFps(BaselineFps.Text),
-            AfterFps = optimizedTiming?.AverageFps ?? ReadFps(OptimizedFps.Text),
+            BeforeFps = timings.Before?.AverageFps ?? ReadFps(BaselineFps.Text),
+            AfterFps = timings.After?.AverageFps ?? ReadFps(OptimizedFps.Text),
             BeforeTiming = baselineTiming,
             AfterTiming = optimizedTiming
         };
@@ -521,8 +561,9 @@ public partial class MainWindow
             lines.AddRange(report.Targets.Select(CreateTargetMetrics).Select(row => $"{row.Label}: {row.CpuDelta} / {row.MemoryDelta}"));
         if (BaselineFps.Text.Length > 0 || OptimizedFps.Text.Length > 0)
         {
-            string before = (baselineTiming?.AverageFps ?? ReadFps(BaselineFps.Text))?.ToString("0.###", CultureInfo.CurrentCulture) ?? "—";
-            string after = (optimizedTiming?.AverageFps ?? ReadFps(OptimizedFps.Text))?.ToString("0.###", CultureInfo.CurrentCulture) ?? "—";
+            var timings = CurrentFocusTimings();
+            string before = (timings.Before?.AverageFps ?? ReadFps(BaselineFps.Text))?.ToString("0.###", CultureInfo.CurrentCulture) ?? "—";
+            string after = (timings.After?.AverageFps ?? ReadFps(OptimizedFps.Text))?.ToString("0.###", CultureInfo.CurrentCulture) ?? "—";
             if (before != "—" || after != "—")
                 lines.Add($"{UiText.Get("FPS из внешнего оверлея")}: {before} → {after}" +
                     (FocusFpsDelta.Text.Length > 0 ? " · " + FocusFpsDelta.Text : ""));
@@ -555,7 +596,7 @@ public partial class MainWindow
         int revision = focusHistoryRevision;
         try
         {
-            var stored = await RunInBackground(() => localState.Read<FocusComparisonReport[]>(FocusReportFile) ?? []);
+            var stored = await RunInBackground(() => localState.Read<FocusComparisonReport[]>(FocusReportFile, protect: true) ?? []);
             if (!closing && revision == focusHistoryRevision)
             {
                 focusReports = stored.Where(report => report is { Baseline: not null, Optimized: not null }).ToArray();
@@ -583,10 +624,10 @@ public partial class MainWindow
             int limit = preferences.FocusReportLimit;
             focusReports = await RunInBackground(() =>
             {
-                var previous = localState.Read<FocusComparisonReport[]>(FocusReportFile) ?? [];
+                var previous = localState.Read<FocusComparisonReport[]>(FocusReportFile, protect: true) ?? [];
                 var saved = previous.Where(item => item is not null && (item.Date != report.Date || item.App != report.App))
                     .Prepend(report).OrderByDescending(item => item.Date).Take(limit).ToArray();
-                localState.Write(FocusReportFile, saved);
+                localState.Write(FocusReportFile, saved, protect: true);
                 return saved;
             });
             if (!closing)

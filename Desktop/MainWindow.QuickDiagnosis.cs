@@ -12,7 +12,9 @@ public partial class MainWindow
 {
     private bool quickDiagnosisOpen;
 
-    private void OpenQuickDiagnosisClick(object sender, RoutedEventArgs e)
+    private void OpenQuickDiagnosisClick(object sender, RoutedEventArgs e) => RunQuickDiagnosis(null);
+
+    private void RunQuickDiagnosis(QuickDiagnosisBaseline? baseline, bool sameConditions = false)
     {
         if (closing || quickDiagnosisOpen)
             return;
@@ -58,16 +60,28 @@ public partial class MainWindow
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         header.Children.Add(status);
 
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        DockPanel.SetDock(actions, Dock.Bottom);
+        panel.Children.Add(actions);
+        var copy = new Button
+        {
+            Content = UiText.Get("Скопировать для публикации"),
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 4, 8, 0)
+        };
+        var next = new Button { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 8, 0) };
         var close = new Button
         {
             Content = DiagnosisText("Отменить замер", "Cancel measurement"),
             IsCancel = true,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Padding = new Thickness(14, 5, 14, 5),
-            MinWidth = 110
+            Margin = new Thickness(0, 4, 0, 0),
+            MinWidth = 88
         };
-        DockPanel.SetDock(close, Dock.Bottom);
-        panel.Children.Add(close);
+        var compare = new Button { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 8, 0) };
+        actions.Children.Add(copy);
+        actions.Children.Add(compare);
+        actions.Children.Add(next);
+        actions.Children.Add(close);
 
         var report = new TextBox
         {
@@ -89,6 +103,14 @@ public partial class MainWindow
         bool disposed = false;
         bool started = false;
         bool finished = false;
+        Action? openNext = null;
+        void OfferNext(string label, Action navigate)
+        {
+            next.Content = label;
+            next.Click += (_, _) => { openNext = navigate; dialog.Close(); };
+            next.Visibility = Visibility.Visible;
+        }
+
         dialog.Closed += (_, _) =>
         {
             disposed = true;
@@ -115,10 +137,91 @@ public partial class MainWindow
                 var result = await Task.Run(() => SampleQuickDiagnosisAsync(duration, updates, stop.Token), stop.Token);
                 if (disposed)
                     return;
-                report.Text = DescribeQuickDiagnosis(result);
+                if (!result.Sample.Continuous)
+                {
+                    status.Text = DiagnosisText("Замер прерван: слишком большой перерыв между показаниями. Сохранённая точка «До» не изменена.",
+                        "Measurement interrupted by a gap in readings. Any saved baseline was kept.");
+                    return;
+                }
+
+                report.Text = DescribeQuickDiagnosis(result, duration);
+                var comparison = baseline is null ? null : new QuickDiagnosisComparison(baseline, result.Sample, sameConditions);
+                if (comparison is { HasSharedMetric: true })
+                {
+                    string comparisonText = comparison.Describe(UiText.IsEnglish);
+                    report.Text = comparisonText;
+                    compare.Content = DiagnosisText("Скопировать сравнение", "Copy comparison");
+                    compare.Click += (_, _) => CopyDiagnosisComparison(comparisonText);
+                    compare.Visibility = Visibility.Visible;
+                    try
+                    {
+                        var current = ReadDiagnosisComparison();
+                        if (current.Pending?.Id != comparison.Before.Id)
+                            throw new InvalidOperationException("The comparison changed.");
+                        localState.Write(DiagnosisComparisonFile, new QuickDiagnosisComparisonState(null, comparison), protect: true);
+                    }
+                    catch (Exception ex) when (IsDiagnosisStateError(ex) || ex is InvalidOperationException)
+                    {
+                        Debug.WriteLine(ex);
+                        report.Text += Environment.NewLine + Environment.NewLine +
+                            DiagnosisText("Не удалось сохранить сравнение. Скопируйте его перед закрытием.",
+                                "Could not save the comparison. Copy it before closing.");
+                    }
+                }
+                else if (baseline is not null)
+                {
+                    report.Text += Environment.NewLine + Environment.NewLine +
+                        DiagnosisText("Нет показателя с достаточным числом показаний в обоих замерах. Точка «До» сохранена.",
+                            "No metric has enough readings in both runs. The baseline was kept.");
+                }
+                else if (result.Sample.HasComparableMetric)
+                {
+                    compare.Content = DiagnosisText("Сохранить как «До»", "Save as baseline");
+                    compare.Click += (_, _) => { openNext = () => SaveDiagnosisBaseline(result.Sample); dialog.Close(); };
+                    compare.Visibility = Visibility.Visible;
+                }
                 report.Visibility = Visibility.Visible;
                 progress.Value = duration.TotalSeconds;
                 status.Text = DiagnosisText("Замер завершён", "Measurement complete");
+                copy.Click += (_, _) =>
+                {
+                    try
+                    {
+                        Clipboard.SetText(DescribeQuickDiagnosis(result, duration, forSharing: true));
+                        SetStatus(status, UiText.Get("Отчёт скопирован."));
+                    }
+                    catch (ExternalException)
+                    {
+                        SetStatus(status, UiText.Get("Буфер обмена занят. Попробуйте скопировать отчёт ещё раз."), error: true);
+                    }
+                };
+                copy.Visibility = Visibility.Visible;
+                if (result.CommitSamples >= 10 && result.HighCommitSamples >= 3)
+                {
+                    OfferNext(DiagnosisText("Открыть файл подкачки", "Open paging file settings"), () =>
+                    {
+                        MemoryNav.IsChecked = true;
+                        BringControlIntoView(MemoryPagefileCard);
+                        SendWebState();
+                    });
+                }
+                else if (result.MemoryGrowth.Length > 0)
+                {
+                    OfferNext(DiagnosisText("Открыть список процессов", "Open process list"), () =>
+                    {
+                        OpenProcessSearch("");
+                        SendWebState();
+                    });
+                }
+                else if (result.CpuSampleCount >= 10 && (result.AverageCpu >= 80 || result.PeakCpu >= 95))
+                {
+                    OfferNext(UiText.Get("Открыть Диспетчер задач Windows"), () =>
+                    {
+                        TweaksNav.IsChecked = true;
+                        OpenStartupImpactClick(TweaksNav, new RoutedEventArgs());
+                        SendWebState();
+                    });
+                }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or UnauthorizedAccessException)
@@ -138,6 +241,8 @@ public partial class MainWindow
         quickDiagnosisOpen = true;
         try { dialog.ShowDialog(); }
         finally { quickDiagnosisOpen = false; }
+        if (!closing)
+            openNext?.Invoke();
     }
 
     private readonly record struct DiagnosisProcessKey(int Pid, long StartedUtcTicks);
@@ -166,7 +271,7 @@ public partial class MainWindow
     private sealed record DiagnosisMemoryFinding(string Name, int Pid, long GrowthBytes);
     private sealed record DiagnosisResult(double? AverageCpu, double? PeakCpu, int CpuSampleCount,
         DiagnosisCpuFinding[] CpuProcesses, DiagnosisMemoryFinding[] MemoryGrowth, int ObservedProcesses,
-        int PartialProcessSamples, double? PeakCommit, int HighCommitSamples, int CommitSamples);
+        int PartialProcessSamples, double? PeakCommit, int HighCommitSamples, int CommitSamples, QuickDiagnosisSample Sample);
 
     private static async Task<DiagnosisResult> SampleQuickDiagnosisAsync(TimeSpan duration, IProgress<TimeSpan> progress,
         CancellationToken token)
@@ -174,16 +279,20 @@ public partial class MainWindow
         var watch = Stopwatch.StartNew();
         var previous = new Dictionary<DiagnosisProcessKey, DiagnosisProcessReading>();
         var trends = new Dictionary<DiagnosisProcessKey, DiagnosisProcessTrend>();
-        var cpuSamples = new List<double>();
+        var cpuSamples = new DiagnosisCpuAccumulator();
         DiagnosisSystemTimes? previousSystem = null;
         int highCommit = 0, commitSamples = 0, partialProcessSamples = 0, sampleIndex = 0;
         double peakCommit = 0;
         TimeSpan firstSample = watch.Elapsed, lastSample = firstSample;
+        double longestGap = 0;
 
         while (true)
         {
             token.ThrowIfCancellationRequested();
+            var previousSample = lastSample;
             lastSample = watch.Elapsed;
+            if (sampleIndex > 0)
+                longestGap = Math.Max(longestGap, (lastSample - previousSample).TotalSeconds);
             if (ReadDiagnosisSystemTimes() is { } system)
             {
                 if (previousSystem is { } prior && system.Kernel >= prior.Kernel &&
@@ -191,8 +300,7 @@ public partial class MainWindow
                 {
                     ulong total = (system.Kernel - prior.Kernel) + (system.User - prior.User);
                     ulong idle = system.Idle - prior.Idle;
-                    if (total > 0 && idle <= total)
-                        cpuSamples.Add(100d * (total - idle) / total);
+                    cpuSamples.Add(total, idle);
                 }
                 previousSystem = system;
             }
@@ -213,11 +321,10 @@ public partial class MainWindow
             }
             catch (Win32Exception ex) { Debug.WriteLine(ex.Message); }
 
-            var current = new Dictionary<DiagnosisProcessKey, DiagnosisProcessReading>();
             bool skipped = false;
-            var processes = Process.GetProcesses();
-            try
+            var current = ProcessTelemetry.Read(processes =>
             {
+                var readings = new Dictionary<DiagnosisProcessKey, DiagnosisProcessReading>();
                 foreach (var process in processes)
                 {
                     token.ThrowIfCancellationRequested();
@@ -228,7 +335,7 @@ public partial class MainWindow
                         var key = new DiagnosisProcessKey(process.Id, process.StartTime.ToUniversalTime().Ticks);
                         var reading = new DiagnosisProcessReading(process.ProcessName, process.TotalProcessorTime,
                             process.PrivateMemorySize64);
-                        current[key] = reading;
+                        readings[key] = reading;
                         if (!trends.TryGetValue(key, out var trend))
                         {
                             trends[key] = new DiagnosisProcessTrend(reading.Name, sampleIndex, reading.PrivateBytes);
@@ -245,12 +352,8 @@ public partial class MainWindow
                         skipped = true;
                     }
                 }
-            }
-            finally
-            {
-                foreach (var process in processes)
-                    process.Dispose();
-            }
+                return readings;
+            });
 
             if (skipped)
                 partialProcessSamples++;
@@ -280,14 +383,19 @@ public partial class MainWindow
                 pair.Value.LastPrivateBytes - pair.Value.FirstPrivateBytes))
             .OrderByDescending(item => item.GrowthBytes).Take(3).ToArray();
 
-        return new DiagnosisResult(cpuSamples.Count > 0 ? cpuSamples.Average() : null,
-            cpuSamples.Count > 0 ? cpuSamples.Max() : null, cpuSamples.Count, cpu, memory, trends.Count,
-            partialProcessSamples, commitSamples > 0 ? peakCommit : null, highCommit, commitSamples);
+        double? measuredCommit = commitSamples > 0 ? peakCommit : null;
+        var sample = new QuickDiagnosisSample(DateTimeOffset.UtcNow, (lastSample - firstSample).TotalSeconds,
+            longestGap, cpuSamples.Average, cpuSamples.Count, measuredCommit, commitSamples, DiagnosisCpuAccumulator.Version);
+        return new DiagnosisResult(cpuSamples.Average, cpuSamples.Peak, cpuSamples.Count, cpu, memory,
+            trends.Count, partialProcessSamples, measuredCommit, highCommit, commitSamples, sample);
     }
 
-    private static string DescribeQuickDiagnosis(DiagnosisResult result)
+    private static string DescribeQuickDiagnosis(DiagnosisResult result, TimeSpan duration, bool forSharing = false)
     {
-        var lines = new List<string>();
+        var lines = new List<string>
+        {
+            DiagnosisText($"Замер • {duration.TotalSeconds:0} с", $"Measurement • {duration.TotalSeconds:0} s")
+        };
         if (result.CpuSampleCount < 10 || result.CommitSamples < 10 || result.ObservedProcesses == 0)
             lines.Add(DiagnosisText("Часть показателей недоступна. По этому замеру нельзя уверенно исключить нагрузку.",
                 "Some readings are unavailable. This measurement cannot reliably rule out load."));
@@ -303,7 +411,7 @@ public partial class MainWindow
             ? DiagnosisText($"Загрузка ЦП: в среднем {average:0}%, пик {peak:0}%.",
                 $"CPU usage: {average:0}% average, {peak:0}% peak.")
             : DiagnosisText("Загрузка ЦП: нет данных.", "CPU usage: no data."));
-        if (result.CpuProcesses.Length > 0)
+        if (!forSharing && result.CpuProcesses.Length > 0)
         {
             lines.Add(DiagnosisText("Процессы с наибольшей загрузкой ЦП за минуту:", "Highest measured process CPU use over the minute:"));
             lines.AddRange(result.CpuProcesses.Select(item => $"• {item.Name} (PID {item.Pid}) · {item.Percent:0.#}%"));
@@ -316,11 +424,20 @@ public partial class MainWindow
         else
             lines.Add(DiagnosisText("Выделенная память: нет данных.", "Committed memory: no data."));
 
-        if (result.MemoryGrowth.Length > 0)
+        if (!forSharing && result.MemoryGrowth.Length > 0)
         {
             lines.Add("");
             lines.Add(DiagnosisText("Процессы с наибольшим ростом собственной памяти:", "Largest measured growth in private process memory:"));
             lines.AddRange(result.MemoryGrowth.Select(item => $"• {item.Name} (PID {item.Pid}) · +{DiskCleaner.FormatBytes(item.GrowthBytes)}"));
+        }
+
+        if (forSharing)
+        {
+            lines.Add(DiagnosisText($"Замеры ЦП: {result.CpuSampleCount}. Замеры выделенной памяти: {result.CommitSamples}.",
+                $"CPU samples: {result.CpuSampleCount}. Committed memory samples: {result.CommitSamples}."));
+            if (result.MemoryGrowth.FirstOrDefault() is { } largest)
+                lines.Add(DiagnosisText($"Наибольший рост памяти процесса: +{DiskCleaner.FormatBytes(largest.GrowthBytes)}.",
+                    $"Largest process memory increase: +{DiskCleaner.FormatBytes(largest.GrowthBytes)}."));
         }
 
         if (result.PartialProcessSamples > 0)

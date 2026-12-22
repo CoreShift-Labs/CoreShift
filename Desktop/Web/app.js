@@ -5,7 +5,7 @@ import { createOverview } from "./overview.js";
 const host = window.chrome?.webview;
 const navOrder = [0, 1, 2, 3, 4, 8, 9, 5, 6, 7];
 const navIcons = ["overview", "hardware", "memory", "clean", "tune", "telemetry", "focus", "compare", "packages", "personalize"];
-const renderControls = createControlRenderer((value, id) => send("control", value, id));
+const renderControls = createControlRenderer(send);
 const updateOverview = createOverview(send);
 let state = {};
 let page = -1;
@@ -141,38 +141,36 @@ function drawSearch() {
 
 function receive({ data }) {
   if (!data || typeof data !== "object") return;
-  const nextPage = data.page || 0;
+  const nextPage = data.page ?? page;
   const changedPage = page !== nextPage;
-  const languageChanged = Boolean(state.english) !== Boolean(data.english);
-  const first = page < 0;
   page = nextPage;
-  state = data;
-  const root = document.documentElement;
-  root.lang = state.english ? "en" : "ru";
-  root.dataset.light = String(Boolean(state.light));
-  root.dataset.density = String(state.density || 0);
-  root.dataset.hover = String(Boolean(state.hover));
-  root.dataset.motion = String(Boolean(state.animation));
-  root.dataset.glass = String(Boolean(state.glass));
-  root.dataset.background = String(state.background || 0);
-  root.dataset.page = page;
-  for (const [key, value] of Object.entries(state.palette || {})) root.style.setProperty("--" + key, value);
-  if (first || languageChanged) setChrome();
-  drawNav();
-  if (changedPage || languageChanged) markCurrentPage();
-  renderControls(byId("update"), state.banner, state.palette?.accent);
-  byId("overview").hidden = page !== 0;
-  byId("native-data").hidden = page === 0;
-  updateOverview(page === 0 ? state.overview : null, {
-    initial3D: state.initial3D,
-    artwork: state.artwork,
-    hover: state.hover,
-    labels: state.labels,
-    palette: state.palette
-  });
-  const body = byId(page === 0 ? "overview-options" : "native-data");
-  if (changedPage) byId(page === 0 ? "native-data" : "overview-options").replaceChildren();
-  renderControls(body, state.body, state.palette?.accent);
+  if (data.chrome) {
+    Object.assign(state, data.chrome);
+    drawChrome();
+  }
+  if ("overview" in data) state.overview = data.overview;
+  if (changedPage || data.chrome) markCurrentPage();
+  if (data.banner || data.chrome) {
+    if (data.banner) state.banner = data.banner;
+    renderControls(byId("update"), state.banner, state.palette?.accent);
+  }
+  if (changedPage) {
+    document.documentElement.dataset.page = page;
+    byId("overview").hidden = page !== 0;
+    byId("native-data").hidden = page === 0;
+    byId(page === 0 ? "native-data" : "overview-options").replaceChildren();
+  }
+  if (changedPage || data.chrome || "overview" in data) {
+    updateOverview(page === 0 ? state.overview : null, {
+      initial3D: state.initial3D,
+      artwork: state.artwork,
+      hover: state.hover,
+      labels: state.labels,
+      palette: state.palette
+    });
+  }
+  if (data.body)
+    renderControls(byId(page === 0 ? "overview-options" : "native-data"), data.body, state.palette?.accent);
   if (changedPage) {
     byId("workspace").scrollTop = 0;
     const current = page === 0 ? byId("overview") : byId("native-data");
@@ -181,13 +179,33 @@ function receive({ data }) {
       requestAnimationFrame(() => current.classList.add("enter"));
     }
   }
-  if (state.scrollTarget) {
-    const control = byId("workspace").querySelector(`[data-control="${CSS.escape(state.scrollTarget)}"]`);
+  if (data.scrollTarget) {
+    const control = byId("workspace").querySelector(`[data-control="${CSS.escape(data.scrollTarget)}"]`);
     control?.scrollIntoView({ block: "start" });
     if (control?.matches("input")) control.focus({ preventScroll: true });
   }
-  drawSettings();
-  drawConfirmation();
+  if ("settings" in data) {
+    state.settings = data.settings;
+    drawSettings();
+  }
+  if ("confirmation" in data) {
+    state.confirmation = data.confirmation;
+    drawConfirmation();
+  }
+}
+
+function drawChrome() {
+  const root = document.documentElement;
+  root.lang = state.english ? "en" : "ru";
+  root.dataset.light = String(Boolean(state.light));
+  root.dataset.density = String(state.density || 0);
+  root.dataset.hover = String(Boolean(state.hover));
+  root.dataset.motion = String(Boolean(state.animation));
+  root.dataset.glass = String(Boolean(state.glass));
+  root.dataset.background = String(state.background || 0);
+  for (const [key, value] of Object.entries(state.palette || {})) root.style.setProperty("--" + key, value);
+  setChrome();
+  drawNav();
 }
 
 byId("search-button").onclick = openSearch;
@@ -200,6 +218,8 @@ byId("settings").oncancel = () => send("settingsClose");
 byId("confirmation-cancel").onclick = () => answerConfirmation(false);
 byId("confirmation-accept").onclick = () => answerConfirmation(true);
 byId("confirmation").oncancel = event => { event.preventDefault(); answerConfirmation(false); };
+byId("advice").onclick = () => send("advice");
+byId("mark").onclick = () => send("mark");
 byId("quick-diagnosis").onclick = () => send("quickDiagnosis");
 byId("my-changes").onclick = () => send("myChanges");
 byId("snapshots").onclick = () => send("navigate", 7);

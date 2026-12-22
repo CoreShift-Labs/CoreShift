@@ -61,8 +61,11 @@ internal static class AppUpdater
 
     internal static async Task<AppRelease?> FetchLatestAsync(CancellationToken cancellationToken)
     {
+        if (!UpdatePublisher.IsConfigured)
+            throw new InvalidOperationException("No CoreShift update publisher is configured.");
+
         var release = await FetchReleaseAsync(LatestReleasePath, cancellationToken);
-        if (release is not { Draft: false, Prerelease: false, TagName: { Length: > 0 }, Assets: not null })
+        if (release is not { Draft: false, Prerelease: false, TagName: { Length: > 0 } })
             return null;
 
         string tag = release.TagName;
@@ -72,11 +75,11 @@ internal static class AppUpdater
             return null;
 
         string name = $"CoreShift-Setup-{version}-x64.exe";
-        var asset = release.Assets.FirstOrDefault(asset => asset.Name == name && asset.State == "uploaded");
+        var asset = release.Assets?.FirstOrDefault(asset => asset.Name == name && asset.State == "uploaded");
         if (asset is not { Size: > 0 and <= MaxInstallerSize, Digest: { Length: 71 } digest } ||
             !digest.StartsWith("sha256:", StringComparison.Ordinal) ||
             digest.AsSpan(7).IndexOfAnyExcept("0123456789abcdefABCDEF") >= 0)
-            return null;
+            throw new InvalidDataException("The latest CoreShift release has no verifiable x64 installer.");
 
         return new AppRelease(version, new Uri($"https://github.com/{Repository}/releases/download/{tag}/{name}"),
             asset.Size, Convert.FromHexString(digest.AsSpan(7)));
@@ -97,7 +100,7 @@ internal static class AppUpdater
         if (path == LatestReleasePath)
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
         using var response = await Client.SendAsync(request, cancellationToken);
-        if (response.StatusCode == HttpStatusCode.NotFound)
+        if (response.StatusCode == HttpStatusCode.NotFound && path != LatestReleasePath)
             return null;
 
         response.EnsureSuccessStatusCode();
@@ -223,6 +226,11 @@ internal static class AppUpdater
                 await SHA256.HashDataAsync(installer, token).ConfigureAwait(false), release.Sha256))
                 throw new InvalidDataException("The installer does not match the release asset.");
 
+            UpdatePublisher.VerifyInstaller(installer);
+            var metadata = FileVersionInfo.GetVersionInfo(installer.Name);
+            if (new Version(metadata.FileMajorPart, metadata.FileMinorPart, metadata.FileBuildPart, metadata.FilePrivatePart)
+                != new Version(release.Version.Major, release.Version.Minor, release.Version.Build, 0))
+                throw new InvalidDataException("The signed installer version does not match the release tag.");
             return installer;
         }
         catch
