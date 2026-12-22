@@ -11,14 +11,14 @@ public partial class MainWindow
     private const int GetDesc1Slot = 10;
     private const uint SoftwareAdapter = 2;
 
-    private sealed record DisplayDriver(string Name, string? Version, string? DeviceId);
-    private sealed record GraphicsInfo(string Name, ulong? VideoMemory, string? Driver);
+    private sealed record DisplayDriver(string Name, string? Version, string? DeviceId, string? Chip);
+    private sealed record GraphicsInfo(string Name, ulong? VideoMemory, string? Driver, string? Chip, string? PciId);
 
     private static List<GraphicsInfo> ReadGraphicsInfo()
     {
-        var drivers = ReadWmi("SELECT Name, DriverVersion, PNPDeviceID FROM Win32_VideoController",
+        var drivers = ReadWmi("SELECT Name, DriverVersion, PNPDeviceID, VideoProcessor FROM Win32_VideoController",
             item => new DisplayDriver(WmiText(item, "Name") ?? Unavailable, WmiText(item, "DriverVersion"),
-                WmiText(item, "PNPDeviceID")));
+                WmiText(item, "PNPDeviceID"), WmiText(item, "VideoProcessor")));
         var adapters = ReadDxgiAdapters();
         var result = new List<GraphicsInfo>();
         var matchedDrivers = new HashSet<DisplayDriver>();
@@ -31,15 +31,20 @@ public partial class MainWindow
                 matches = drivers.Where(driver => string.Equals(driver.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
 
             string? version = matches.Select(driver => driver.Version).Distinct().Count() == 1 ? matches[0].Version : null;
+            string? chip = matches.Select(driver => driver.Chip).Distinct().Count() == 1 ? matches[0].Chip : null;
             matchedDrivers.UnionWith(matches);
 
-            result.Add(new(name, (ulong)adapter.DedicatedVideoMemory, version));
+            result.Add(new(name, (ulong)adapter.DedicatedVideoMemory, version, chip, pciId));
         }
 
         result.AddRange(drivers.Where(driver => !matchedDrivers.Contains(driver))
-            .Select(driver => new GraphicsInfo(driver.Name, null, driver.Version)));
+            .Select(driver => new GraphicsInfo(driver.Name, null, driver.Version, driver.Chip, PciHardwareId(driver.DeviceId))));
         return result;
     }
+
+    private static string? PciHardwareId(string? deviceId) =>
+        deviceId?.Split('\\', 3) is ["PCI", var hardwareId, ..] && hardwareId.StartsWith("VEN_", StringComparison.OrdinalIgnoreCase)
+            ? @"PCI\" + hardwareId : null;
 
     private static List<DxgiAdapterDescription> ReadDxgiAdapters()
     {

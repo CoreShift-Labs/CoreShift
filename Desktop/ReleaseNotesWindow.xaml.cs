@@ -26,7 +26,7 @@ public partial class ReleaseNotesWindow : Window
                 return;
 
             if (notes is not null)
-                ReleaseNotesMarkdown.Render(ReleaseText.Document, notes);
+                MarkdownDocumentRenderer.Render(ReleaseText.Document.Blocks, notes);
 
             if (ReleaseText.Document.Blocks.Count == 0)
             {

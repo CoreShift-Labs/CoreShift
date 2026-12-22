@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -10,6 +11,13 @@ internal static class AssistantService
 {
     internal sealed record Source(string Title, Uri Link, string Keywords, string Russian, string English);
     internal sealed record Turn(string Role, string Content);
+
+    private static readonly HttpClient Client = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
+    {
+        BaseAddress = new Uri("https://api.deepseek.com/"),
+        Timeout = TimeSpan.FromMinutes(2),
+        MaxResponseContentBufferSize = 1_048_576
+    };
 
     private static readonly Source[] Knowledge =
     [
@@ -47,30 +55,11 @@ internal static class AssistantService
             .Where(match => match.score > 0).OrderByDescending(match => match.score).Take(3).Select(match => match.source).ToArray();
     }
 
-    internal static string? ShortReply(string question)
-    {
-        return question.TrimEnd('!', '?', '.', ' ', '…').ToLowerInvariant() switch
-        {
-            "привет" or "здарова" or "здаров" or "здорово" or "здравствуй" or "здравствуйте" or "добрый день" or "добрый вечер" or "доброе утро"
-                => "Привет! Я Шифтер. Могу помочь с CoreShift и Windows.",
-            "hi" or "hello" or "hey" or "good morning" or "good afternoon" or "good evening"
-                => "Hi! I'm Shifter. I can help with CoreShift and Windows.",
-            "спасибо" or "спс" or "благодарю" => "Пожалуйста!",
-            "thanks" or "thank you" => "You're welcome!",
-            "ты кто" or "кто ты" or "как тебя зовут" => "Я Шифтер, помощник CoreShift. Сейчас доступна встроенная справка.",
-            "who are you" or "what's your name" or "what is your name" => "I'm Shifter, the CoreShift assistant. Built-in help is available now.",
-            _ => null
-        };
-    }
+    internal static Task<string> ReplyAsync(string apiKey, IReadOnlyList<Turn> history, string question, Source[] sources,
+        string? device, byte[]? image, CancellationToken token) =>
+        RequestReplyAsync(Client, apiKey, history, question, sources, device, image, token);
 
-    internal static async Task<string> ReplyAsync(IReadOnlyList<Turn> history, string question, Source[] sources,
-        string? device, byte[]? image, CancellationToken token)
-    {
-        using var worker = await ShifterEngine.StartAsync(image is not null, token).ConfigureAwait(false);
-        return await RequestReplyAsync(worker.Client, history, question, sources, device, image, token).ConfigureAwait(false);
-    }
-
-    internal static async Task<string> RequestReplyAsync(HttpClient http, IReadOnlyList<Turn> history, string question,
+    internal static async Task<string> RequestReplyAsync(HttpClient http, string apiKey, IReadOnlyList<Turn> history, string question,
         Source[] sources, string? device, byte[]? image, CancellationToken token)
     {
         var notes = string.Join('\n', sources.Select((source, index) => $"[{index + 1}] {source.Title} — {(UiText.IsEnglish ? source.English : source.Russian)}"));
@@ -78,6 +67,10 @@ internal static class AssistantService
             You are Shifter (Шифтер in Russian), the general-purpose assistant in CoreShift. Answer directly on any topic,
             including casual conversation and follow-up questions. Reply in the language the user asks for, otherwise match
             their latest message. If the language is unclear, use {(UiText.IsEnglish ? "English" : "Russian")}.
+            Use Markdown headings, lists and code blocks when they help explain a longer answer.
+            Write short paragraphs of 2–3 sentences, separated by blank lines. Limit nested lists to two levels.
+            Use **bold** only for key parameters. Format commands and paths as `inline code`.
+            Do not use HTML tags in your response.
             Use your general knowledge. Use reference notes and optional PC specs only when relevant to the question.
             If you rely on supplied notes, cite their numbers in square brackets. Never invent citations, measurements,
             web searches or actions. Separate likely causes from confirmed findings and state uncertainty where it matters.
@@ -114,16 +107,19 @@ internal static class AssistantService
         };
         var messages = recent.Prepend(new { role = "system", content = (object)instructions })
             .Append(new { role = "user", content = prompt }).ToArray();
-        using var response = await http.PostAsJsonAsync("v1/chat/completions", new
+        using var request = new HttpRequestMessage(HttpMethod.Post, "chat/completions");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        request.Content = JsonContent.Create(new
         {
-            model = ShifterEngine.Model, messages, stream = false, max_tokens = 2000, temperature = 0.25
-        }, token).ConfigureAwait(false);
+            model = "deepseek-flash", messages, stream = false, max_tokens = 2000, thinking = new { type = "disabled" }
+        });
+        using var response = await http.SendAsync(request, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false),
             cancellationToken: token).ConfigureAwait(false);
         string answer = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()?.Trim() ?? "";
         if (answer.Length == 0)
-            throw new InvalidOperationException("The local model returned an empty answer.");
+            throw new InvalidOperationException("DeepSeek returned an empty answer.");
         return Regex.Replace(answer, @"\[(\d+)\]", match =>
             int.TryParse(match.Groups[1].Value, out int index) && index >= 1 && index <= sources.Length ? match.Value : "");
     }

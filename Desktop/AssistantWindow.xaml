@@ -4,7 +4,7 @@
         Title="{DynamicResource 'UI:Шифтер'}" Width="760" Height="660" MinWidth="540" MinHeight="440"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{DynamicResource Canvas}"
         AllowDrop="True" DragOver="ImageDragOver" Drop="ImageDrop" PreviewKeyDown="AssistantKeyDown"
-        Foreground="{DynamicResource Text}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14">
+        Foreground="{DynamicResource Text}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="18">
     <Grid Margin="19">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -23,7 +23,12 @@
             <TextBlock x:Name="Status" Style="{StaticResource SecondaryText}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
         <Border Grid.Row="1" Style="{StaticResource Card}" Padding="11">
-            <ScrollViewer x:Name="Transcript" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="Messages" /></ScrollViewer>
+            <RichTextBox x:Name="Transcript" IsReadOnly="True" IsDocumentEnabled="True" AllowDrop="False"
+                         Background="Transparent" BorderThickness="0" Padding="0"
+                         Foreground="{DynamicResource Text}" VerticalScrollBarVisibility="Auto"
+                         HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="{DynamicResource 'UI:История разговора'}">
+                <FlowDocument PagePadding="0" />
+            </RichTextBox>
         </Border>
         <StackPanel Grid.Row="2" Margin="0,9,0,0">
             <Border x:Name="ImageAttachment" Style="{StaticResource Card}" Padding="8" Margin="0,0,0,8" Visibility="Collapsed">
@@ -37,7 +42,7 @@
                 <Button x:Name="PhotoButton" Content="{DynamicResource 'UI:Прикрепить фото'}" Click="PhotoClick" Margin="0,0,8,8"
                         ToolTip="{DynamicResource 'UI:Выберите фото или вставьте скриншот через Ctrl+V.'}" />
                 <Button x:Name="AttachmentButton" Margin="0,0,0,8" Click="AttachmentClick"
-                        ToolTip="{DynamicResource 'UI:Сводка Windows и комплектующих для следующего сообщения локальной модели.'}" />
+                        ToolTip="{DynamicResource 'UI:Приложить сводку Windows и комплектующих к следующему сообщению.'}" />
             </WrapPanel>
             <DockPanel LastChildFill="True">
                 <Button x:Name="SubmitButton" DockPanel.Dock="Right" Content="{DynamicResource 'UI:Спросить'}" Style="{StaticResource PrimaryButton}"

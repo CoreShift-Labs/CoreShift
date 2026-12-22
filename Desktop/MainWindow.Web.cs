@@ -155,6 +155,7 @@ public partial class MainWindow
             core.Settings.IsBuiltInErrorPageEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsNonClientRegionSupportEnabled = true;
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.FrameNavigationStarting += (_, e) => e.Cancel = true;
             core.NavigationStarting += (_, e) => e.Cancel = e.Uri != WebEntry;
@@ -172,7 +173,7 @@ public partial class MainWindow
                 FallBackToNative();
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or COMException or IOException or
-            InvalidOperationException or UnauthorizedAccessException or DllNotFoundException or BadImageFormatException)
+            InvalidOperationException or UnauthorizedAccessException or DllNotFoundException or BadImageFormatException or NotImplementedException)
         {
             Debug.WriteLine(ex);
             FallBackToNative();
@@ -319,9 +320,6 @@ public partial class MainWindow
                     break;
                 case "maximize":
                     MaximizeClick(this, new RoutedEventArgs());
-                    break;
-                case "drag" when Mouse.LeftButton == MouseButtonState.Pressed && WindowState == WindowState.Normal:
-                    DragMove();
                     break;
                 case "close":
                     Close();

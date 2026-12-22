@@ -76,6 +76,8 @@ kbd { font: .75rem var(--mono); padding: 3px 6px; border: 1px solid var(--line);
   height: var(--chrome-height); display: grid; grid-template-columns: var(--rail-width) minmax(0,1fr) auto; align-items: stretch;
   border-bottom: 1px solid var(--line); background: var(--surface);
 }
+body:not(:has(dialog[open])) #chrome { app-region: drag; }
+#chrome button { app-region: no-drag; }
 .wordmark { display: flex; gap: 0; align-items: center; padding-left: 20px; user-select: none; font: 720 21px var(--display); letter-spacing: -.035em; }
 .wordmark > span:last-child { color: var(--accent); }
 .brand-mark {

@@ -44,13 +44,8 @@ russian.AppStillRunning=Файл CoreShift занят. В меню значка 
 english.AppStillRunning=CoreShift is in use. Choose Exit from the CoreShift tray icon menu, then click Retry.
 russian.WelcomeTitle=Установка CoreShift
 english.WelcomeTitle=Install CoreShift
-#ifdef ShifterDir
-russian.WelcomeBody=Живые графики, диагностика Windows и Шифтер, локальный помощник со скриншотами.%n%nМодель Шифтера уже включена в установщик.
-english.WelcomeBody=Live charts, Windows diagnostics, and Shifter, a local assistant that understands screenshots.%n%nShifter's model is included in Setup.
-#else
-russian.WelcomeBody=Живые графики, интерактивная схема ПК, профиль фокуса и диагностика Windows.%n%nДальше можно выбрать тему, язык и эффекты интерфейса.
-english.WelcomeBody=Live charts, an interactive PC layout, focus profiles, and Windows diagnostics.%n%nChoose your theme, language, and visual effects in the next steps.
-#endif
+russian.WelcomeBody=Живые графики, диагностика Windows и Шифтер с поддержкой скриншотов.%n%nДля чата Шифтера нужен интернет и ключ DeepSeek в переменной среды DEEPSEEK_API_KEY.
+english.WelcomeBody=Live charts, Windows diagnostics, and Shifter with screenshot support.%n%nShifter chat requires internet access and a DeepSeek key in the DEEPSEEK_API_KEY environment variable.
 russian.FirstRunTitle=Первый запуск
 english.FirstRunTitle=First launch
 russian.FirstRunDescription=Выберите начальное поведение CoreShift
@@ -75,22 +70,9 @@ russian.OptionReduceMotion=Запустить без анимации интер
 english.OptionReduceMotion=Start with interface animations off
 russian.InstalledTitle=CoreShift готов к запуску
 english.InstalledTitle=CoreShift is ready to launch
-#ifdef ShifterDir
-russian.ShifterRuntimeFailed=Для Шифтера нужен Microsoft Visual C++ Redistributable (x64). Разрешите его установку и повторите установку CoreShift.
-english.ShifterRuntimeFailed=Shifter requires the Microsoft Visual C++ Redistributable (x64). Allow the prerequisite to install and retry CoreShift Setup.
-russian.ShifterRuntimeRestart=Перезапустите Windows, чтобы завершить установку библиотек Шифтера, и снова запустите установщик CoreShift.
-english.ShifterRuntimeRestart=Restart Windows to finish installing Shifter's runtime, then run CoreShift Setup again.
-#endif
 
 [Files]
-#ifdef ShifterDir
-Source: "{#ShifterDir}\vc_redist.x64.exe"; Flags: dontcopy
-#endif
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,SmartResourceDispatcher.exe,SmartResourceDispatcher.runtimeconfig.json,SmartResourceDispatcher.deps.json"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifdef ShifterDir
-Source: "{#ShifterDir}\*"; DestDir: "{app}\Shifter"; Excludes: "*.gguf,vc_redist.x64.exe"; Flags: ignoreversion
-Source: "{#ShifterDir}\*.gguf"; DestDir: "{app}\Shifter"; Flags: ignoreversion nocompression solidbreak
-#endif
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: ".env,*.pdb,SmartResourceDispatcher.exe,SmartResourceDispatcher.runtimeconfig.json,SmartResourceDispatcher.deps.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\CoreShift"; Filename: "{app}\CoreShift.Desktop.exe"; WorkingDir: "{app}"
@@ -180,46 +162,6 @@ begin
   end;
 end;
 
-#ifdef ShifterDir
-function HasShifterRuntime: Boolean;
-var
-  RuntimeKey: String;
-  Installed, Major, Minor: Cardinal;
-begin
-  RuntimeKey := 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
-  Result := RegQueryDWordValue(HKLM64, RuntimeKey, 'Installed', Installed) and (Installed = 1) and
-    RegQueryDWordValue(HKLM64, RuntimeKey, 'Major', Major) and
-    RegQueryDWordValue(HKLM64, RuntimeKey, 'Minor', Minor) and
-    ((Major > 14) or ((Major = 14) and (Minor >= 51))) and
-    FileExists(ExpandConstant('{sys}\msvcp140.dll')) and
-    FileExists(ExpandConstant('{sys}\vcruntime140_1.dll'));
-end;
-
-function PrepareShifterRuntime(var NeedsRestart: Boolean): String;
-var
-  ExitCode: Integer;
-begin
-  Result := '';
-  if HasShifterRuntime then
-    Exit;
-
-  ExtractTemporaryFile('vc_redist.x64.exe');
-  if not ShellExec('runas', ExpandConstant('{tmp}\vc_redist.x64.exe'), '/install /quiet /norestart', '',
-                   SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode) then
-    Result := CustomMessage('ShifterRuntimeFailed')
-  else if ExitCode = 3010 then
-  begin
-    NeedsRestart := True;
-    Result := CustomMessage('ShifterRuntimeRestart');
-  end
-  else if not HasShifterRuntime then
-  begin
-    Log('Visual C++ Redistributable returned ' + IntToStr(ExitCode));
-    Result := CustomMessage('ShifterRuntimeFailed');
-  end;
-end;
-#endif
-
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   FileName: String;
@@ -250,9 +192,6 @@ begin
       Exit;
     end;
   end;
-#ifdef ShifterDir
-  Result := PrepareShifterRuntime(NeedsRestart);
-#endif
 end;
 
 function IsInAppUpdate: Boolean;
@@ -325,10 +264,34 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ShifterPath: String;
 begin
   if CurStep = ssInstall then
     SaveInitialOptions := not IsInAppUpdate and
       not FileExists(AddBackslash(WizardDirValue) + 'CoreShift.Desktop.exe');
+
+  if CurStep = ssPostInstall then
+  begin
+    ShifterPath := ExpandConstant('{app}\Shifter\');
+    if FileExists(ShifterPath + 'llama-server.exe') then
+    begin
+      DeleteFile(ShifterPath + 'model.gguf');
+      DeleteFile(ShifterPath + 'vision.gguf');
+      DeleteFile(ShifterPath + 'ggml.dll');
+      DelTree(ShifterPath + 'ggml-*.dll', False, True, False);
+      DeleteFile(ShifterPath + 'llama.dll');
+      DeleteFile(ShifterPath + 'llama-common.dll');
+      DeleteFile(ShifterPath + 'llama-server-impl.dll');
+      DeleteFile(ShifterPath + 'libomp.dll');
+      DeleteFile(ShifterPath + 'mtmd.dll');
+      DeleteFile(ShifterPath + 'LICENSE-LLVM-OpenMP');
+      DeleteFile(ShifterPath + 'llama-LICENSE.txt');
+      DeleteFile(ShifterPath + 'qwen-LICENSE.txt');
+      DeleteFile(ShifterPath + 'llama-server.exe');
+      RemoveDir(ShifterPath);
+    end;
+  end;
 end;
 
 function WriteInitialOptions: Boolean;

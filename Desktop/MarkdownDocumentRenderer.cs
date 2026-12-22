@@ -17,14 +17,14 @@ using MarkdownTableCell = Markdig.Extensions.Tables.TableCell;
 
 namespace CoreShift.Desktop;
 
-internal static class ReleaseNotesMarkdown
+internal static class MarkdownDocumentRenderer
 {
     private static readonly FontFamily CodeFont = new("Cascadia Mono, Consolas");
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder { MaximumNestingDepth = 24 }
         .UseAutoLinks().UseEmphasisExtras(EmphasisExtraOptions.Strikethrough).UsePipeTables().UseTaskLists().Build();
 
-    internal static void Render(FlowDocument document, string markdown) =>
-        AddBlocks(document.Blocks, Markdown.Parse(markdown, Pipeline));
+    internal static void Render(BlockCollection blocks, string markdown) =>
+        AddBlocks(blocks, Markdown.Parse(markdown, Pipeline));
 
     private static void AddBlocks(BlockCollection destination, ContainerBlock source)
     {
@@ -67,7 +67,7 @@ internal static class ReleaseNotesMarkdown
                     var codeBlock = new Paragraph(new Run(code.Lines.ToString()))
                     {
                         FontFamily = CodeFont,
-                        FontSize = 13,
+                        FontSize = 18,
                         Padding = new Thickness(10, 6, 10, 6),
                         Margin = new Thickness(0, 0, 0, 12)
                     };
@@ -158,7 +158,7 @@ internal static class ReleaseNotesMarkdown
                     destination.Add(lineBreak.IsHard ? new LineBreak() : new Run(" "));
                     break;
                 case CodeInline code:
-                    var codeRun = new Run(code.Content) { FontFamily = CodeFont, FontSize = 13 };
+                    var codeRun = new Run(code.Content) { FontFamily = CodeFont, FontSize = 18 };
                     codeRun.SetResourceReference(TextElement.BackgroundProperty, "Raised");
                     destination.Add(codeRun);
                     break;

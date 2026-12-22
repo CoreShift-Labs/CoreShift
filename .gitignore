@@ -4,6 +4,7 @@
 [Ll]og/
 [Ll]ogs/
 /dist/
+/.env
 
 # Публикация и пакеты
 [Pp]ublishProfiles/

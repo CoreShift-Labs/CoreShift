@@ -205,10 +205,6 @@ byId("my-changes").onclick = () => send("myChanges");
 byId("snapshots").onclick = () => send("navigate", 7);
 byId("focus").onclick = () => send("navigate", 6);
 for (const name of ["minimize", "maximize", "close"]) byId(name).onclick = () => send(name);
-for (const region of document.querySelectorAll("[data-drag]")) {
-  region.onpointerdown = event => { if (event.button === 0 && !event.target.closest("button")) send("drag"); };
-  region.ondblclick = event => { if (!event.target.closest("button")) send("maximize"); };
-}
 document.addEventListener("keydown", event => {
   if (byId("confirmation").open) return;
   if (event.ctrlKey && event.key.toLowerCase() === "k") {

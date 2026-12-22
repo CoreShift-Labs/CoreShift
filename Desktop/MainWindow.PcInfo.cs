@@ -74,6 +74,7 @@ public partial class MainWindow
     }
 
     private PcInfoReport? pcInfoReport;
+    private static readonly object hardwareMonitorLock = new();
 
     private WebNode[] ProjectPcInfo(WebControlProjection projection)
     {
@@ -187,21 +188,14 @@ public partial class MainWindow
         var boardNames = ReadMotherboards().Select(board => JoinDetails(board.Manufacturer, board.Model,
             board.Revision is { } version and not "x.x" ? UiText.Format($"рев. {version}") : null)).OfType<string>().ToArray();
         string? board = boardNames.Length > 0 ? string.Join(Environment.NewLine, boardNames) : null;
-        var bios = ReadWmi("SELECT Manufacturer, SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS", item => (
-            Version: JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "SMBIOSBIOSVersion")),
-            Date: FormatFirmwareDate(WmiText(item, "ReleaseDate")))).FirstOrDefault();
+        var bios = ReadBiosInfo();
         var firmware = ReadFirmwareInfo();
-        var processors = ReadWmi("SELECT Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, L2CacheSize, L3CacheSize, " +
-            "SocketDesignation, CurrentVoltage FROM Win32_Processor", item => new ProcessorInfo(
-                WmiText(item, "Name") ?? Unavailable, PositiveUInt(item["NumberOfCores"]), PositiveUInt(item["NumberOfLogicalProcessors"]),
-                PositiveUInt(item["MaxClockSpeed"]), PositiveUInt(item["L2CacheSize"]), PositiveUInt(item["L3CacheSize"]),
-                WmiText(item, "SocketDesignation"), ReadFirmwareCpuVoltage(item["CurrentVoltage"])));
+        var processors = ReadProcessors();
         var graphics = ReadGraphicsInfo();
         var storage = ReadStorageInfo();
 
         var modules = ReadMemoryModules();
-        ulong? installed = modules.Count > 0 && modules.All(module => module.Capacity.HasValue)
-            ? modules.Aggregate(0UL, (total, module) => total + module.Capacity.GetValueOrDefault()) : null;
+        ulong? installed = InstalledMemory(modules);
         int[] arrays = ReadWmi("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray WHERE Use = 3",
             item => (int)(AsUInt(item["MemoryDevices"]) ?? 0)).ToArray();
         int slots = arrays.Length > 0 && arrays.All(count => count > 0) ? arrays.Sum() : 0;
@@ -361,6 +355,11 @@ public partial class MainWindow
         return mhz > 0 ? mhz : null;
     }
 
+    private static (string? Version, string? Date) ReadBiosInfo() => ReadWmi(
+        "SELECT Manufacturer, SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS", item => (
+            Version: JoinDetails(WmiText(item, "Manufacturer"), WmiText(item, "SMBIOSBIOSVersion")),
+            Date: FormatFirmwareDate(WmiText(item, "ReleaseDate")))).FirstOrDefault();
+
     private static string? FormatFirmwareDate(string? value) =>
         value is { Length: >= 8 } && DateOnly.TryParseExact(value.AsSpan(0, 8), "yyyyMMdd",
             CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date.ToString("dd.MM.yyyy") : null;
@@ -395,9 +394,19 @@ public partial class MainWindow
     private static List<MotherboardInfo> ReadMotherboards() => ReadWmi("SELECT Manufacturer, Product, Version FROM Win32_BaseBoard",
         item => new MotherboardInfo(WmiText(item, "Manufacturer"), WmiText(item, "Product"), WmiText(item, "Version")));
 
+    private static List<ProcessorInfo> ReadProcessors() => ReadWmi(
+        "SELECT Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, L2CacheSize, L3CacheSize, " +
+        "SocketDesignation, CurrentVoltage FROM Win32_Processor", item => new ProcessorInfo(
+            WmiText(item, "Name") ?? Unavailable, PositiveUInt(item["NumberOfCores"]), PositiveUInt(item["NumberOfLogicalProcessors"]),
+            PositiveUInt(item["MaxClockSpeed"]), PositiveUInt(item["L2CacheSize"]), PositiveUInt(item["L3CacheSize"]),
+            WmiText(item, "SocketDesignation"), ReadFirmwareCpuVoltage(item["CurrentVoltage"])));
+
     private static List<MemoryModule> ReadMemoryModules() => ReadWmi(
         "SELECT DeviceLocator, BankLabel, Manufacturer, PartNumber, SMBIOSMemoryType, Capacity, ConfiguredClockSpeed, Speed, " +
         "ConfiguredVoltage, Attributes FROM Win32_PhysicalMemory", ReadMemoryModule);
+
+    private static ulong? InstalledMemory(List<MemoryModule> modules) => modules.Count > 0 && modules.All(module => module.Capacity.HasValue)
+        ? modules.Aggregate(0UL, (total, module) => total + module.Capacity.GetValueOrDefault()) : null;
 
     private static MemoryModule ReadMemoryModule(ManagementBaseObject item) => new(
         JoinDetails(WmiText(item, "DeviceLocator"), WmiText(item, "BankLabel")) ?? UiText.Get("Модуль памяти"),
@@ -472,21 +481,33 @@ public partial class MainWindow
             IsMotherboardEnabled = true,
             IsMemoryEnabled = true
         };
-        try
+        ReadHardwareMonitor(computer, () =>
         {
             bool hasPawnIo = LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled;
-            computer.Open();
             foreach (var hardware in computer.Hardware)
                 ReadHardwareSensors(hardware, hardware.Name, hasPawnIo, timings, voltages, temperatures);
-        }
-        catch (Exception ex) when (IsSensorError(ex))
+        });
+    }
+
+    private static void ReadHardwareMonitor(Computer computer, Action read)
+    {
+        // LibreHardwareMonitor shares driver and mutex state between Computer instances.
+        lock (hardwareMonitorLock)
         {
-            Debug.WriteLine(ex);
-        }
-        finally
-        {
-            try { computer.Close(); }
-            catch (Exception ex) when (IsSensorError(ex)) { Debug.WriteLine(ex); }
+            try
+            {
+                computer.Open();
+                read();
+            }
+            catch (Exception ex) when (IsSensorError(ex))
+            {
+                Debug.WriteLine(ex);
+            }
+            finally
+            {
+                try { computer.Close(); }
+                catch (Exception ex) when (IsSensorError(ex)) { Debug.WriteLine(ex); }
+            }
         }
     }
 

@@ -4,7 +4,7 @@
     <TargetFramework>net11.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
-    <Version>1.1.9</Version>
+    <Version>1.2.1</Version>
     <ApplicationIcon>CoreShift.ico</ApplicationIcon>
     <ApplicationManifest Condition="'$(Configuration)' != 'Debug'">app.manifest</ApplicationManifest>
     <ImplicitUsings>enable</ImplicitUsings>
